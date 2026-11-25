@@ -1,7 +1,4 @@
-#if TRANSACTION_INCLUDE
-#include <xrpl/tx/transactors/spending_limit/SpendingLimitSet.h>
-#endif
-
+#pragma once
 #include <xrpl/tx/Transactor.h>
 
 namespace xrpl {
@@ -9,7 +6,8 @@ namespace xrpl {
 class SpendingLimitSet : public Transactor
 {
 public:
-    static constexpr ConsequencesFactoryType ConsequencesFactory{Normal};
+    static constexpr auto kConsequencesFactory =
+       ConsequencesFactoryType::Normal;
 
     explicit SpendingLimitSet(ApplyContext& ctx)
         : Transactor(ctx)
