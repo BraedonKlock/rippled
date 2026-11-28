@@ -11,23 +11,102 @@ SpendingLimitSet::preflight(PreflightContext const& ctx)
             return temMALFORMED;
     }
 
-    //LimitedTransactionType: reject unknown types, pseudo-transactions and SpendingLimitSet itself. 
-    //With Authorize, also reject types that can't be delegated
-  
-    // Asset: reject badCurrency
-    
-    // LimitAmount: if present, its asset must match Asset, using amount.asset() != asset. Return temBAD_AMOUNT if they differ
+    auto const limitedType = safeCast<TxType>(ctx.tx[sfLimitedTransactionType]);
 
-    if (ctx.tx.isFieldPresent(sfLimitAmount))
+    if (!TxFormats::getInstance().findByType(limitedType))
     {
-        if (ctx.tx.getFieldAmount(sfLimitAmount) <= beast::kZero)
-            return temBAD_AMOUNT;
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: unknown limited transaction type.";
+        return temMALFORMED;
+    }
+
+    if (limitedType == ttAMENDMENT || limitedType == ttFEE || limitedType == ttUNL_MODIFY)
+    {
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: cannot limit a pseudo-transaction.";
+        return temMALFORMED;
+    }
+
+    if (limitedType == ttSPENDING_LIMIT_SET || limitedType == ttSPENDING_LIMIT_DELETE)
+    {
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: cannot limit spending limit transactions.";
+        return temMALFORMED;
+    }
+
+    if (ctx.tx.isFieldPresent(sfAuthorize) &&
+        !Permission::getInstance().isDelegable(Permission::txToPermissionType(limitedType), ctx.rules))
+    {
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: limited transaction type is not delegable.";
+        return temMALFORMED;
+    }
+
+    auto const asset = ctx.tx[sfAsset];
+    
+    if (badAsset() == asset)
+    {
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: invalid asset.";
+        return temBAD_CURRENCY;
     }
     
-    if (ctx.tx.isFieldPresent(sfMaxTransactions))
+    if (!ctx.tx.isFieldPresent(sfTransactionSpendMax) &&
+        !ctx.tx.isFieldPresent(sfSpendingMaximum) &&
+        !ctx.tx.isFieldPresent(sfMaxTransactions))
     {
-        if (ctx.tx[sfMaxTransactions] == 0)
-            return temBAD_AMOUNT;
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: no restriction specified.";
+        return temMALFORMED;
+    }
+    
+    if (auto const transactionSpendMax = ctx.tx[~sfTransactionSpendMax])
+    {
+        if (*transactionSpendMax <= beast::kZero)
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: invalid transaction spend max.";
+            return temMALFORMED;
+        }
+
+        if (!isRepresentable(asset, *transactionSpendMax))
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: transaction spend max out of range for asset.";
+            return temMALFORMED;
+        }
+        
+        Number roundedSpendMax = *transactionSpendMax;
+        roundToAsset(asset, roundedSpendMax);
+        if (roundedSpendMax != *transactionSpendMax)
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: transaction spend max not exact for asset.";
+            return temMALFORMED;
+        }
+    }
+
+    if (auto const spendingMaximum = ctx.tx[~sfSpendingMaximum])
+    {
+        if (*spendingMaximum <= beast::kZero)
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: invalid spending maximum.";
+            return temMALFORMED;
+        }
+
+        if (!isRepresentable(asset, *spendingMaximum))
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: spending maximum out of range for asset.";
+            return temMALFORMED;
+        }
+
+        Number roundedSpendingMaximum = *spendingMaximum;
+        roundToAsset(asset, roundedSpendingMaximum);
+        if (roundedSpendingMaximum != *spendingMaximum)
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: spending maximum not exact for asset.";
+            return temMALFORMED;
+        }
+    }
+
+    if (auto const maxTransactions = ctx.tx[~sfMaxTransactions])
+    {
+        if (*maxTransactions == 0)
+        {
+            JLOG(ctx.j.debug()) << "SpendingLimitSet: invalid max transactions.";
+            return temMALFORMED;
+        }
     }
 
     return tesSUCCESS;
