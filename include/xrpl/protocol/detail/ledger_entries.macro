@@ -312,17 +312,20 @@ LEDGER_ENTRY(ltESCROW, 0x0075, Escrow, escrow, ({
 
 
 
-LEDGER_ENTRY(ltSPENDINGLIMIT, 0x0077, SpendingLimit, spending_limit, ({
+LEDGER_ENTRY(ltSPENDING_LIMIT, 0x0077, SpendingLimit, spending_limit, ({
     {sfOwner,               SoeRequired},
     {sfAuthorize,           SoeOptional},
-    {sfLimitedTransactionType, soeRequired},
-    {sfAsset,               soeRequired},
-    {sfLimitAmount,         soeOptional},
-    {sfMaxTransactions,     soeOptional},
-    {sfTransactionCount,    soeRequired},
+    {sfLimitedTransactionType, SoeRequired},
+    {sfAsset,               SoeRequired},
+    {sfTransactionSpendMax, SoeOptional},
+    {sfSpendingMaximum,     SoeOptional},
+    {sfSpendingTotal,       SoeOptional},
+    {sfMaxTransactions,     SoeOptional},
+    {sfTransactionCount,    SoeRequired},
     {sfOwnerNode,           SoeRequired},
-    {sfPreviousTxnID,       soeRequired},
-    {sfPreviousTxnLgrSeq,   soeRequired},
+    {sfDestinationNode,     SoeOptional},
+    {sfPreviousTxnID,       SoeRequired},
+    {sfPreviousTxnLgrSeq,   SoeRequired},
 }))
 
 

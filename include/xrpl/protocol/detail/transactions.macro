@@ -1092,8 +1092,21 @@ TRANSACTION(ttSPENDING_LIMIT_SET, 97, SpendingLimitSet,
     {sfAuthorize, SoeOptional},
     {sfLimitedTransactionType, SoeRequired},
     {sfAsset, SoeRequired, SoeMptSupported},
-    {sfLimitAmount, SoeOptional, SoeMptSupported},
+    {sfTransactionSpendMax, SoeOptional},
+    {sfSpendingMaximum, SoeOptional},
     {sfMaxTransactions, SoeOptional},
+}))
+
+/** This transaction type deletes a spending limit */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/spending_limit/SpendingLimitDelete.h>
+#   endif
+TRANSACTION(ttSPENDING_LIMIT_DELETE, 98, SpendingLimitDelete,
+    ({.amendment = featureSpendingLimits}),
+    ({
+    {sfAuthorize, SoeOptional},
+    {sfLimitedTransactionType, SoeRequired},
+    {sfAsset, SoeRequired, SoeMptSupported},
 }))
 
 /** This system-generated transaction type is used to update the status of the various amendments.
