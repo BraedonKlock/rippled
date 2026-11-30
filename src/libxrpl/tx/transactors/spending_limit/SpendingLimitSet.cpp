@@ -1,5 +1,7 @@
 #include <xrpl/tx/transactors/spending_limit/SpendingLimitSet.h>
 
+#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+
 namespace xrpl {
 
 NotTEC
@@ -115,6 +117,23 @@ SpendingLimitSet::preflight(PreflightContext const& ctx)
 TER
 SpendingLimitSet::preclaim(PreclaimContext const& ctx)
 {
+    auto const id = ctx.tx[sfAccount];
+    auto const sle = ctx.view.read(keylet::account(id));
+
+    if (!sle)
+        return terNO_ACCOUNT;
+
+    if (auto const idAuthorize = ctx.tx[~sfAuthorize])
+    {
+        auto const sleAuthorize = ctx.view.read(keylet::account(*idAuthorize));
+
+        if (!sleAuthorize)
+            return tecNO_TARGET;
+
+        if (isPseudoAccount(sleAuthorize))
+            return tecPSEUDO_ACCOUNT;
+    }
+
     return tesSUCCESS;
 }
 
