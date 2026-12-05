@@ -321,6 +321,15 @@ Keylet
 delegate(AccountID const& account, AccountID const& authorizedAccount) noexcept;
 
 Keylet
+spendingLimit(AccountID const& account, Asset const& asset, std::uint16_t transactionType) noexcept;
+
+Keylet
+spendingLimit(AccountID const& account,
+                      AccountID const& authorizedAccount,
+                      Asset const& asset,
+                      std::uint16_t transactionType) noexcept;
+
+Keylet
 did(AccountID const& account) noexcept;
 
 Keylet

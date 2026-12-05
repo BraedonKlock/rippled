@@ -59,6 +59,7 @@ isReserveSponsorAllowed(TxType txType)
         ttREGULAR_KEY_SET,
         ttSPONSORSHIP_TRANSFER,
         ttTRANSACTION_PROPOSAL_CREATE,
+        ttSPENDING_LIMIT_SET,
     };
     return kReserveSponsorAllowed.contains(txType);
 }

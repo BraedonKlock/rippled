@@ -115,6 +115,8 @@ enum class LedgerNameSpace : std::uint16_t {
     Loan = 'L',
     Sponsorship = '>',
     TransactionProposal = 'y',
+    SpendingLimit = 'w',
+    SpendingLimitDelegate = 'W',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.
     Contract [[deprecated]] = 'c',
@@ -523,6 +525,21 @@ Keylet
 delegate(AccountID const& account, AccountID const& authorizedAccount) noexcept
 {
     return {ltDELEGATE, indexHash(LedgerNameSpace::Delegate, account, authorizedAccount)};
+}
+
+Keylet
+spendingLimit(AccountID const& account, Asset const& asset, std::uint16_t transactionType) noexcept
+{
+    return {ltSPENDING_LIMIT, indexHash(LedgerNameSpace::SpendingLimit, account, asset, transactionType)};
+}
+
+Keylet
+spendingLimit(AccountID const& account,
+                      AccountID const& authorizedAccount,
+                      Asset const& asset,
+                      std::uint16_t transactionType) noexcept
+{
+    return {ltSPENDING_LIMIT, indexHash(LedgerNameSpace::SpendingLimitDelegate, account, authorizedAccount, asset, transactionType)};
 }
 
 Keylet
