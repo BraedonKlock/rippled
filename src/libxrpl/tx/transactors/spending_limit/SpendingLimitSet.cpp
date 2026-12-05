@@ -1,6 +1,9 @@
 #include <xrpl/tx/transactors/spending_limit/SpendingLimitSet.h>
 
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/helpers/DirectoryHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
+#include <xrpl/protocol/STNumber.h>
 
 namespace xrpl {
 
@@ -140,6 +143,95 @@ SpendingLimitSet::preclaim(PreclaimContext const& ctx)
 TER
 SpendingLimitSet::doApply()
 {
+    auto const& sleOwner = ctx_.view().peek(keylet::account(accountID_));
+    if (!sleOwner)
+        return tefINTERNAL; // LCOV_EXCL_LINE
+
+    auto const& authAccount = ctx_.tx[~sfAuthorize];
+    auto const& asset = ctx_.tx[sfAsset];
+    auto const& transactionType = ctx_.tx[sfLimitedTransactionType];
+
+    auto const& txSpendMax = ctx_.tx[~sfTransactionSpendMax];
+    auto const& spendingMaximum = ctx_.tx[~sfSpendingMaximum];
+    auto const& maxTransactions = ctx_.tx[~sfMaxTransactions];
+
+    auto const spendingLimitKey = authAccount
+        ? keylet::spendingLimit(accountID_, *authAccount, asset, transactionType)
+        : keylet::spendingLimit(accountID_, asset, transactionType);
+    auto sle = ctx_.view().peek(spendingLimitKey);
+
+    if (sle)
+    {
+        // Full replacement: fields absent from the transaction are removed.
+        if (txSpendMax)
+            sle->setFieldNumber(sfTransactionSpendMax, STNumber{sfTransactionSpendMax, *txSpendMax});
+        else
+            sle->makeFieldAbsent(sfTransactionSpendMax);
+
+        if (spendingMaximum)
+            sle->setFieldNumber(sfSpendingMaximum, STNumber{sfSpendingMaximum, *spendingMaximum});
+        else
+            sle->makeFieldAbsent(sfSpendingMaximum);
+
+        if (maxTransactions)
+            sle->setFieldU32(sfMaxTransactions, *maxTransactions);
+        else
+            sle->makeFieldAbsent(sfMaxTransactions);
+
+        // A replacement is a new grant: usage starts over.
+        sle->setFieldU32(sfTransactionCount, 0);
+        if (spendingMaximum)
+            sle->setFieldNumber(sfSpendingTotal, STNumber{sfSpendingTotal, Number(0)});
+        else
+            sle->makeFieldAbsent(sfSpendingTotal);
+
+        associateAsset(*sle, asset);
+        ctx_.view().update(sle);
+
+        return tesSUCCESS;
+    }
+
+    if (auto const ret = checkReserve(
+            ctx_.getApplyViewContext(),
+            sleOwner,
+            preFeeBalance_,
+            {.ownerCountDelta = 1},
+            ctx_.journal);
+        !isTesSuccess(ret))
+        return ret;
+
+    sle = std::make_shared<SLE>(spendingLimitKey);
+    sle->setAccountID(sfOwner, accountID_);
+    if (authAccount)
+        sle->setAccountID(sfAuthorize, *authAccount);
+    sle->setFieldU16(sfLimitedTransactionType, transactionType);
+    sle->setFieldIssue(sfAsset, STIssue{sfAsset, asset});
+
+    if (txSpendMax)
+        sle->setFieldNumber(sfTransactionSpendMax, STNumber{sfTransactionSpendMax, *txSpendMax});
+
+    if (spendingMaximum)
+    {
+        sle->setFieldNumber(sfSpendingMaximum, STNumber{sfSpendingMaximum, *spendingMaximum});
+        sle->setFieldNumber(sfSpendingTotal, STNumber{sfSpendingTotal, Number(0)});
+    }
+
+    if (maxTransactions)
+        sle->setFieldU32(sfMaxTransactions, *maxTransactions);
+
+    auto const page = ctx_.view().dirInsert(
+        keylet::ownerDir(accountID_), spendingLimitKey, describeOwnerDir(accountID_));
+
+    if (!page)
+        return tecDIR_FULL;  // LCOV_EXCL_LINE
+
+    (*sle)[sfOwnerNode] = *page;
+
+    associateAsset(*sle, asset);
+    ctx_.view().insert(sle);
+    increaseOwnerCount(ctx_.getApplyViewContext(), sleOwner, 1, ctx_.journal);
+    addSponsorToLedgerEntry(ctx_.getApplyViewContext(), sle);
+
     return tesSUCCESS;
 }
 

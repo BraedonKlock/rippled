@@ -310,8 +310,10 @@ LEDGER_ENTRY(ltESCROW, 0x0075, Escrow, escrow, ({
 }))
 
 
-
-
+/** A ledger object describing a single Asset spending limit
+    
+    \sa keylet::spendingLimit
+*/
 LEDGER_ENTRY(ltSPENDING_LIMIT, 0x0077, SpendingLimit, spending_limit, ({
     {sfOwner,               SoeRequired},
     {sfAuthorize,           SoeOptional},
@@ -323,7 +325,6 @@ LEDGER_ENTRY(ltSPENDING_LIMIT, 0x0077, SpendingLimit, spending_limit, ({
     {sfMaxTransactions,     SoeOptional},
     {sfTransactionCount,    SoeRequired},
     {sfOwnerNode,           SoeRequired},
-    {sfDestinationNode,     SoeOptional},
     {sfPreviousTxnID,       SoeRequired},
     {sfPreviousTxnLgrSeq,   SoeRequired},
 }))
