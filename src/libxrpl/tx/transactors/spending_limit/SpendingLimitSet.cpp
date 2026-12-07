@@ -2,6 +2,7 @@
 
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
+#include <xrpl/ledger/helpers/SpendingLimitHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/STNumber.h>
 
@@ -18,21 +19,9 @@ SpendingLimitSet::preflight(PreflightContext const& ctx)
 
     auto const limitedType = safeCast<TxType>(ctx.tx[sfLimitedTransactionType]);
 
-    if (!TxFormats::getInstance().findByType(limitedType))
+    if (!isLimitableTxType(limitedType))
     {
-        JLOG(ctx.j.debug()) << "SpendingLimitSet: unknown limited transaction type.";
-        return temMALFORMED;
-    }
-
-    if (limitedType == ttAMENDMENT || limitedType == ttFEE || limitedType == ttUNL_MODIFY)
-    {
-        JLOG(ctx.j.debug()) << "SpendingLimitSet: cannot limit a pseudo-transaction.";
-        return temMALFORMED;
-    }
-
-    if (limitedType == ttSPENDING_LIMIT_SET || limitedType == ttSPENDING_LIMIT_DELETE)
-    {
-        JLOG(ctx.j.debug()) << "SpendingLimitSet: cannot limit spending limit transactions.";
+        JLOG(ctx.j.debug()) << "SpendingLimitSet: transaction type cannot be limited.";
         return temMALFORMED;
     }
 
