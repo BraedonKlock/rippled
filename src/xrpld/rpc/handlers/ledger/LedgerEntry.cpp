@@ -32,6 +32,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -788,15 +789,22 @@ parseSpendingLimit(
     }
 
     auto const& txTypeName = params[jss::TransactionType];
-    auto const* txFormat = txTypeName.isString()
-        ? TxFormats::getInstance().findByName(txTypeName.asString())
-        : nullptr;
-    if (!txFormat)
+    if (!txTypeName.isString())
     {
         return ledger_entry_helpers::invalidFieldError(
             "malformedRequest", jss::TransactionType, "TransactionType");
     }
-    auto const txType = static_cast<std::uint16_t>(txFormat->getType());
+
+    std::uint16_t txType = 0;
+    try
+    {
+        txType = TxFormats::getInstance().findTypeByName(txTypeName.asString());
+    }
+    catch (std::runtime_error const&)
+    {
+        return ledger_entry_helpers::invalidFieldError(
+            "malformedRequest", jss::TransactionType, "TransactionType");
+    }
 
     // No authorize: the account-level limit
     if (!params.isMember(jss::authorize))
