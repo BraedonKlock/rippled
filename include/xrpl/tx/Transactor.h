@@ -560,6 +560,8 @@ private:
     consumeSeqProxy(SLE::pointer const& sleAccount);
     TER
     payFee();
+    TER
+    checkSpendingLimits();
 
     std::tuple<TER, XRPAmount, bool>
     processPersistentChanges(TER result, XRPAmount fee);
