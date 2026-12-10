@@ -1063,7 +1063,7 @@ Transactor::checkSpendingLimits()
 
           if (auto const maximum = (*sle)[~sfSpendingMaximum])
           {
-              auto const total = (*sle)[~sfSpendingTotal].value_or(Number{0}) + amount;
+              auto const total = (*sle)[~sfSpendingTotal].valueOr(Number{0}) + amount;
               if (total > *maximum)
                   return tecLIMIT_EXCEEDED;
               sle->setFieldNumber(sfSpendingTotal, STNumber{sfSpendingTotal, total});
