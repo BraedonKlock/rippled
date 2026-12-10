@@ -20,6 +20,7 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 
@@ -758,6 +759,55 @@ parseSignerList(
         return std::unexpected(id.error());
 
     return keylet::signerList(*id).key;
+}
+
+static std::expected<UInt256, json::Value>
+parseSpendingLimit(
+    json::Value const& params,
+    json::StaticString const fieldName,
+    [[maybe_unused]] unsigned const apiVersion)
+{
+    if (!params.isObject())
+    {
+        return parseObjectID(params, fieldName);
+    }
+
+    auto const account =
+        ledger_entry_helpers::requiredAccountID(params, jss::account, "malformedAddress");
+    if (!account)
+        return std::unexpected(account.error());
+
+    auto const asset = ledger_entry_helpers::requiredAsset(params, jss::asset, "malformedRequest");
+    if (!asset)
+        return std::unexpected(asset.error());
+
+    if (auto const value = ledger_entry_helpers::hasRequired(params, {jss::TransactionType});
+        !value)
+    {
+        return std::unexpected(value.error());
+    }
+
+    auto const& txTypeName = params[jss::TransactionType];
+    auto const* txFormat = txTypeName.isString()
+        ? TxFormats::getInstance().findByName(txTypeName.asString())
+        : nullptr;
+    if (!txFormat)
+    {
+        return ledger_entry_helpers::invalidFieldError(
+            "malformedRequest", jss::TransactionType, "TransactionType");
+    }
+    auto const txType = static_cast<std::uint16_t>(txFormat->getType());
+
+    // No authorize: the account-level limit
+    if (!params.isMember(jss::authorize))
+        return keylet::spendingLimit(*account, *asset, txType).key;
+
+    auto const authorize =
+        ledger_entry_helpers::requiredAccountID(params, jss::authorize, "malformedAddress");
+    if (!authorize)
+        return std::unexpected(authorize.error());
+
+    return keylet::spendingLimit(*account, *authorize, *asset, txType).key;
 }
 
 static std::expected<UInt256, json::Value>
