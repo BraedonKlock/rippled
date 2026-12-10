@@ -1,5 +1,7 @@
 #include <xrpl/tx/transactors/spending_limit/SpendingLimitDelete.h>
 
+#include <xrpl/protocol/Feature.h>
+
 namespace xrpl {
 
 NotTEC
