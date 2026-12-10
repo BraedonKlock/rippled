@@ -18,6 +18,7 @@
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
+#include <xrpl/ledger/helpers/SpendingLimitHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -943,8 +944,135 @@ Transactor::apply()
 
         view().update(sle);
     }
+    
+    TER result = doApply();
+    
+    if(isTesSuccess(result) && view().rules().enabled(featureSpendingLimits))
+        result = checkSpendingLimits();
+    
+    return result;
+}
 
-    return doApply();
+TER
+Transactor::checkSpendingLimits()
+{
+    // because the transaction is not a type that can be limited
+    // then we dont need to check limits because they wont exist and
+    // we return the tesSUCCESS from doApply()
+    auto const txType = ctx_.tx.getTxnType();
+    if (!isLimitableTxType(txType))
+        return tesSUCCESS;
+
+    auto const owner = ctx_.tx[sfAccount];
+    auto const delegate = ctx_.tx[~sfDelegate];
+
+    bool const ownerPaidFee = getFeePayer(view(), ctx_.tx).type == FeePayerType::Account;
+    auto const fee = ctx_.tx[sfFee].xrp();
+
+    std::map<Asset, Number> spent;
+
+    auto const addDecrease = [&spent](Asset const& asset, Number const& before, Number const& after) {
+        Number const decrease = std::max(before, Number{0}) - std::max(after, Number{0});
+        if (decrease > Number{0})
+            spent[asset] += decrease;
+    };
+    
+    ctx_.visit([&](uint256 const&, bool isDelete, SLE::ConstRef before, SLE::ConstRef after) {
+        if (!after)
+            return;
+
+        switch (after->getType())
+        {
+            case ltACCOUNT_ROOT: {
+                if (!before || isDelete || (*after)[sfAccount] != owner)
+                    return;
+
+                auto decrease = (*before)[sfBalance].xrp() - (*after)[sfBalance].xrp();
+
+                if (ownerPaidFee)
+                    decrease -= fee;
+
+                if (decrease > beast::kZero)
+                    spent[Asset {xrpIssue()}] += decrease;
+
+                return;
+            }
+            
+            case ltRIPPLE_STATE: {
+                auto const low = (*after)[sfLowLimit].getIssuer();
+                auto const high = (*after)[sfHighLimit].getIssuer();
+               
+                if (owner != low && owner != high)
+                    return;
+
+                bool const ownerIsLow = owner == low;
+
+                auto const ownerBalance = [ownerIsLow](SLE const& line) {
+                auto const balance = line[sfBalance];
+                    return ownerIsLow ? balance : -balance;
+                };
+
+                auto balanceBefore = before ? ownerBalance(*before) : Number{0};
+                auto balanceAfter = isDelete ? Number{0} :  ownerBalance(*after);
+                auto const currency = (*after)[sfBalance].get<Issue>().currency;
+                auto const issuer = ownerIsLow ? high : low;
+                
+                addDecrease(Asset{Issue{currency, issuer}}, balanceBefore, balanceAfter);
+
+                return;
+            }
+ 
+            case ltMPTOKEN: {
+                if ((*after)[sfAccount] != owner)
+                    return;
+
+                auto const tokenBalance = [](SLE const& token) {
+                    return Number(static_cast<std::int64_t>(token.getFieldU64(sfMPTAmount)));
+                };
+
+                auto balanceBefore = before ? tokenBalance(*before) : Number{0};
+                auto balanceAfter = isDelete ? Number{0} :  tokenBalance(*after);
+ 
+                addDecrease(Asset{(*after)[sfMPTokenIssuanceID]}, balanceBefore, balanceAfter);
+                return;
+            }
+            
+            default:
+                return;
+        }
+    });
+
+    for (auto const& [asset, amount] : spent)
+      {
+          auto const limitKey = delegate
+              ? keylet::spendingLimit(owner, *delegate, asset, txType)
+              : keylet::spendingLimit(owner, asset, txType);
+
+          auto const sle = view().peek(limitKey);
+          if (!sle)
+              continue;
+
+          if (auto const perTx = (*sle)[~sfTransactionSpendMax]; perTx && amount > *perTx)
+              return tecLIMIT_EXCEEDED;
+
+          auto const count = (*sle)[sfTransactionCount] + 1;
+          if (auto const maxTx = (*sle)[~sfMaxTransactions]; maxTx && count > *maxTx)
+              return tecLIMIT_EXCEEDED;
+
+          if (auto const maximum = (*sle)[~sfSpendingMaximum])
+          {
+              auto const total = (*sle)[~sfSpendingTotal].value_or(Number{0}) + amount;
+              if (total > *maximum)
+                  return tecLIMIT_EXCEEDED;
+              sle->setFieldNumber(sfSpendingTotal, STNumber{sfSpendingTotal, total});
+          }
+
+          sle->setFieldU32(sfTransactionCount, count);
+          associateAsset(*sle, asset);
+          view().update(sle);
+    }
+
+    return tesSUCCESS;
 }
 
 NotTEC
