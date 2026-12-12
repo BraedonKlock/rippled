@@ -1,3 +1,4 @@
+// cspell:words persistable
 #include <xrpl/ledger/Ledger.h>
 
 #include <xrpl/basics/Log.h>
@@ -88,7 +89,7 @@ public:
         ++iter_;
     }
 
-    [[nodiscard]] SlesType::value_type
+    [[nodiscard]] SlesType::ValueType
     dereference() const override
     {
         SerialIter sit(iter_->slice());
@@ -135,7 +136,7 @@ public:
         ++iter_;
     }
 
-    [[nodiscard]] TxsType::value_type
+    [[nodiscard]] TxsType::ValueType
     dereference() const override
     {
         auto const& item = *iter_;
@@ -158,7 +159,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = 1;
     header_.drops = kInitialXrp;
@@ -183,28 +184,26 @@ Ledger::Ledger(
 
     {
         auto const sle = std::make_shared<SLE>(keylet::feeSettings());
-        // Whether featureXRPFees is supported will depend on startup options.
-        if (std::ranges::find(amendments, featureXRPFees) != amendments.end())
+        sle->at(sfBaseFeeDrops) = fees.base;
+        sle->at(sfReserveBaseDrops) = fees.reserve;
+        sle->at(sfReserveIncrementDrops) = fees.increment;
+        if (std::ranges::find(amendments, featureSmartEscrow) != amendments.end())
         {
-            sle->at(sfBaseFeeDrops) = fees.base;
-            sle->at(sfReserveBaseDrops) = fees.reserve;
-            sle->at(sfReserveIncrementDrops) = fees.increment;
-        }
-        else
-        {
-            if (auto const f = fees.base.dropsAs<std::uint64_t>())
-                sle->at(sfBaseFee) = *f;
-            if (auto const f = fees.reserve.dropsAs<std::uint32_t>())
-                sle->at(sfReserveBase) = *f;
-            if (auto const f = fees.increment.dropsAs<std::uint32_t>())
-                sle->at(sfReserveIncrement) = *f;
-            sle->at(sfReferenceFeeUnits) = kFeeUnitsDeprecated;
+            sle->at(sfGasLimit) = fees.gasLimit;
+            sle->at(sfBytecodeSizeLimit) = fees.bytecodeSizeLimit;
+            sle->at(sfGasPrice) = fees.gasPrice;
         }
         rawInsert(sle);
     }
 
     stateMap_.flushDirty(NodeObjectType::AccountNode);
-    setImmutable();
+    // Built locally. See Ledger::setImmutable().
+    if (!setImmutable())
+    {
+        // LCOV_EXCL_START
+        logicError("Ledger::Ledger(CreateGenesisT, ...): genesis ledger map is invalid");
+        // LCOV_EXCL_STOP
+    }
 }
 
 Ledger::Ledger(
@@ -215,7 +214,7 @@ Ledger::Ledger(
     Fees const& fees,
     Family& family,
     beast::Journal j)
-    : immutable_(true)
+    : immutable_(false)
     , txMap_(SHAMapType::TRANSACTION, info.txHash, family)
     , stateMap_(SHAMapType::STATE, info.accountHash, family)
     , fees_(fees)
@@ -238,8 +237,20 @@ Ledger::Ledger(
         JLOG(j.warn()) << "Don't have state data root for ledger" << header_.seq;
     }
 
-    txMap_.setImmutable();
-    stateMap_.setImmutable();
+    // Loaded locally. See Ledger::setImmutable().
+    if (setMapsImmutable())
+    {
+        immutable_ = true;
+    }
+    else
+    {
+        // LCOV_EXCL_START
+        JLOG(j.error()) << "Invalid map for ledger " << header_.seq;
+        UNREACHABLE("xrpl::Ledger::Ledger(LedgerHeader const&, ...) : map is invalid");
+        // Treat it as a damaged ledger: the code below recomputes the hash and re-acquires.
+        loaded = false;
+        // LCOV_EXCL_STOP
+    }
 
     if (!setup())
         loaded = false;
@@ -253,13 +264,13 @@ Ledger::Ledger(
 }
 
 // Create a new ledger that follows this one
-Ledger::Ledger(Ledger const& prevLedger, NetClock::time_point closeTime)
+Ledger::Ledger(Ledger const& prevLedger, NetClock::TimePoint closeTime)
     : immutable_(false)
     , txMap_(SHAMapType::TRANSACTION, prevLedger.txMap_.family())
     , stateMap_(prevLedger.stateMap_, true)
     , fees_(prevLedger.fees_)
     , rules_(prevLedger.rules_)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(prevLedger.j_)
 {
     header_.seq = prevLedger.header_.seq + 1;
     header_.parentCloseTime = prevLedger.header_.closeTime;
@@ -270,7 +281,7 @@ Ledger::Ledger(Ledger const& prevLedger, NetClock::time_point closeTime)
     header_.closeTimeResolution = getNextLedgerTimeResolution(
         prevLedger.header_.closeTimeResolution, getCloseAgree(prevLedger.header()), header_.seq);
 
-    if (prevLedger.header_.closeTime == NetClock::time_point{})
+    if (prevLedger.header_.closeTime == NetClock::TimePoint{})
     {
         header_.closeTime = roundCloseTime(closeTime, header_.closeTimeResolution);
     }
@@ -286,14 +297,14 @@ Ledger::Ledger(LedgerHeader const& info, Rules rules, Family& family)
     , stateMap_(SHAMapType::STATE, info.accountHash, family)
     , rules_(std::move(rules))
     , header_(info)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.hash = calculateLedgerHash(header_);
 }
 
 Ledger::Ledger(
     std::uint32_t ledgerSeq,
-    NetClock::time_point closeTime,
+    NetClock::TimePoint closeTime,
     Rules rules,
     Fees const& fees,
     Family& family)
@@ -302,7 +313,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = ledgerSeq;
     header_.closeTime = closeTime;
@@ -310,30 +321,65 @@ Ledger::Ledger(
     setup();
 }
 
-void
+bool
 Ledger::setImmutable(bool rehash)
 {
-    // Force update, since this is the only
-    // place the hash transitions to valid
-    if (!immutable_ && rehash)
+    // A map found structurally invalid during sync must never be made immutable: isValid() tests
+    // only for Invalid, and an immutable ledger is treated as persistable. Asked before anything is
+    // written, so a refusal leaves the header exactly as it was rather than half relabeled.
+    if (!mapsValid())
+        return false;
+
+    // Read here but written to the header below, once the maps are settled: getHash() can unshare a
+    // dirty tree, so it has to run while the map is still mutable, while a write to the header must
+    // wait until both maps have made it. Skipped once the ledger is immutable, since its maps can
+    // no longer change.
+    bool const deriveMapHashes = !immutable_ && rehash;
+    UInt256 const txHash = deriveMapHashes ? txMap_.getHash().asUInt256() : UInt256{};
+    UInt256 const accountHash = deriveMapHashes ? stateMap_.getHash().asUInt256() : UInt256{};
+
+    // Both were valid at the check above, but a concurrent walk can invalidate one in between (see
+    // SHAMap::state_), so the result is checked. setInvalid() outranks Immutable and can land
+    // after both maps have been settled, so this narrows the window it guards.
+    bool const bothImmutable = setMapsImmutable();
+    SOMETIMES(!bothImmutable, "xrpl::Ledger::setImmutable : map invalidated while going immutable");
+    if (!bothImmutable)
+        return false;
+
+    // Written only now, so losing the race above leaves the header describing what the ledger was
+    // built from rather than a map that has since been abandoned. Forced rather than conditional,
+    // since this is the only place the hash transitions to valid.
+    if (deriveMapHashes)
     {
-        header_.txHash = txMap_.getHash().asUInt256();
-        header_.accountHash = stateMap_.getHash().asUInt256();
+        header_.txHash = txHash;
+        header_.accountHash = accountHash;
     }
 
     if (rehash)
         header_.hash = calculateLedgerHash(header_);
 
+    // Set last, so isImmutable() reports only a ledger whose maps are both immutable.
     immutable_ = true;
-    txMap_.setImmutable();
-    stateMap_.setImmutable();
-    setup();
+
+    // The maps are already immutable and the header may have been rehashed, so a failure
+    // here cannot be undone; every caller discards the ledger on false, which is why the
+    // state it is left in does not matter.
+    try
+    {
+        setup();
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(j_.error()) << "Ledger " << header_.seq << " setup failed: " << ex.what();
+        return false;
+    }
+    return true;
 }
 
-void
+bool
 Ledger::setAccepted(
-    NetClock::time_point closeTime,
-    NetClock::duration closeResolution,
+    NetClock::TimePoint closeTime,
+    NetClock::Duration closeResolution,
     bool correctCloseTime)
 {
     // Used when we witnessed the consensus.
@@ -342,7 +388,17 @@ Ledger::setAccepted(
     header_.closeTime = closeTime;
     header_.closeTimeResolution = closeResolution;
     header_.closeFlags = correctCloseTime ? 0 : kSLcfNoConsensusTime;
-    setImmutable();
+    // Built locally. See Ledger::setImmutable().
+    if (!setImmutable())
+    {
+        // LCOV_EXCL_START
+        JLOG(j_.error()) << "Invalid map for accepted ledger " << header_.seq;
+        UNREACHABLE("xrpl::Ledger::setAccepted : map is invalid");
+        return false;
+        // LCOV_EXCL_STOP
+    }
+
+    return true;
 }
 
 bool
@@ -403,7 +459,7 @@ Ledger::succ(UInt256 const& key, std::optional<UInt256> const& last) const
     return item->key();
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 Ledger::read(Keylet const& k) const
 {
     if (k.key == beast::kZero)
@@ -461,7 +517,7 @@ Ledger::txExists(UInt256 const& key) const
 }
 
 auto
-Ledger::txRead(key_type const& key) const -> TxType
+Ledger::txRead(Key const& key) const -> TxType
 {
     auto const& item = txMap_.peekItem(key);
     if (!item)
@@ -475,7 +531,7 @@ Ledger::txRead(key_type const& key) const -> TxType
 }
 
 auto
-Ledger::digest(key_type const& key) const -> std::optional<DigestType>
+Ledger::digest(Key const& key) const -> std::optional<DigestType>
 {
     SHAMapHash digest;
     // VFALCO Unfortunately this loads the item
@@ -554,9 +610,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 
@@ -566,6 +621,7 @@ Ledger::setup()
         {
             bool oldFees = false;
             bool newFees = false;
+            bool extensionFees = false;
             {
                 auto const baseFee = sle->at(~sfBaseFee);
                 auto const reserveBase = sle->at(~sfReserveBase);
@@ -600,14 +656,29 @@ Ledger::setup()
                 assign(fees_.increment, reserveIncrementXRP);
                 newFees = baseFeeXRP || reserveBaseXRP || reserveIncrementXRP;
             }
+            {
+                auto const gasLimit = sle->at(~sfGasLimit);
+                auto const bytecodeSizeLimit = sle->at(~sfBytecodeSizeLimit);
+                auto const gasPrice = sle->at(~sfGasPrice);
+
+                // An absent field resolves to the protocol constant.
+                if (rules_.enabled(featureSmartEscrow))
+                {
+                    fees_.gasLimit = gasLimit.value_or(kDefaultGasLimit);
+                    fees_.bytecodeSizeLimit = bytecodeSizeLimit.value_or(kDefaultBytecodeSizeLimit);
+                    fees_.gasPrice = gasPrice.value_or(kDefaultGasPrice);
+                }
+                extensionFees = gasLimit || bytecodeSizeLimit || gasPrice;
+            }
             if (oldFees && newFees)
             {
                 // Should be all of one or the other, but not both
                 ret = false;
             }
-            if (!rules_.enabled(featureXRPFees) && newFees)
+            if (!rules_.enabled(featureSmartEscrow) && extensionFees)
             {
-                // Can't populate the new fees before the amendment is enabled
+                // Can't populate the extension fees before the amendment is
+                // enabled
                 ret = false;
             }
         }
@@ -616,16 +687,15 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 
     return ret;
 }
 
-SLE::pointer
+SLE::Pointer
 Ledger::peek(Keylet const& k) const
 {
     auto const& value = stateMap_.peekItem(k.key);

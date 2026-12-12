@@ -61,12 +61,119 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace xrpl::test {
+
+// FixedPrecision-only: asserts, on the given vault, that:
+//  - AssetsDeployed exactly equals the sum of the given loans'
+//    PrincipalOutstanding, and (when brokerKeylets is non-empty) also
+//    exactly equals the sum of the given brokers' DebtTotal;
+//  - YieldUnrealized exactly equals the sum of the given loans'
+//    TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding;
+//  - stored AssetsTotal <= derived getAssetsTotal, with the gap under one
+//    live unit (equal below coarsening), since the stored field is a
+//    Downward-rounded cache;
+//  - AssetsAvailable <= stored AssetsTotal;
+//  - AssetsAvailable exactly equals the vault pseudo-account's real balance
+//    of the underlying asset.
+// No-op on non-FixedPrecision vaults. Call after every vault-touching step
+// (LoanSet, LoanPay, LoanManage, VaultDeposit/Withdraw/Clawback) in a
+// FixedPrecision scenario to catch a single-writer drift between the
+// vault's own bookkeeping fields and the ledger's real balances.
+//
+// A free function (not a LoanTestBase member) so it is usable from any
+// beast::unit_test::Suite, including suites in this family that do not
+// derive from LoanTestBase (e.g. LoanBroker_test, VaultFixedPrecision_test).
+// Pass an empty brokerKeylets when the broker-sum cross-check does not apply;
+// it is then skipped.
+inline void
+checkFixedPrecisionVaultAssetsDeployed(
+    beast::unit_test::Suite& suite,
+    jtx::Env& env,
+    Keylet const& vaultKeylet,
+    std::vector<Keylet> const& brokerKeylets,
+    std::vector<Keylet> const& loanKeylets,
+    std::string const& label = {})
+{
+    auto const vaultSle = env.le(vaultKeylet);
+    if (!suite.expect(static_cast<bool>(vaultSle)))
+        return;
+    if (getVaultVersion(vaultSle) != VaultVersion::FixedPrecision)
+        return;
+
+    Number const vaultAssetsDeployed = vaultSle->at(sfAssetsDeployed);
+
+    Number principalSum{0};
+    Number scheduledInterestSum{0};
+    for (auto const& loanKeylet : loanKeylets)
+    {
+        if (auto const loanSle = env.le(loanKeylet))
+        {
+            principalSum += loanSle->at(sfPrincipalOutstanding);
+            scheduledInterestSum += loanSle->at(sfTotalValueOutstanding) -
+                loanSle->at(sfPrincipalOutstanding) - loanSle->at(sfManagementFeeOutstanding);
+        }
+    }
+    suite.expect(
+        vaultAssetsDeployed == principalSum,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"AssetsDeployed vs PrincipalOutstanding sum mismatch"});
+    suite.expect(
+        Number(vaultSle->at(sfYieldUnrealized)) == scheduledInterestSum,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"YieldUnrealized vs scheduled interest sum mismatch"});
+
+    if (!brokerKeylets.empty())
+    {
+        Number brokerDebtSum{0};
+        for (auto const& brokerKeylet : brokerKeylets)
+        {
+            if (auto const brokerSle = env.le(brokerKeylet))
+                brokerDebtSum += brokerSle->at(sfDebtTotal);
+        }
+        suite.expect(
+            vaultAssetsDeployed == brokerDebtSum,
+            (label.empty() ? "" : label + ": ") +
+                std::string{"AssetsDeployed vs broker DebtTotal sum mismatch"});
+    }
+
+    bool const coarsened = getVaultScale(vaultSle) > getVaultBaseScale(vaultSle);
+    Number const liveUnit{1, getVaultScale(vaultSle)};
+    Number const derived = getAssetsTotal(vaultSle);
+    Number const stored = vaultSle->at(sfAssetsTotal);
+    suite.expect(
+        stored <= derived,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"stored AssetsTotal must not exceed derived AssetsTotal"});
+    Number const atGap = derived - stored;
+    suite.expect(
+        coarsened ? atGap < liveUnit : atGap == beast::kZero,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"AssetsTotal cache gap exceeds one live unit"});
+
+    suite.expect(
+        Number(vaultSle->at(sfAssetsAvailable)) <= stored,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"AssetsAvailable must not exceed stored AssetsTotal"});
+
+    // AssetsAvailable must exactly track the vault pseudo-account's real
+    // balance: adjustVaultBalances applies the same arithmetic the ledger
+    // uses for the transfer, so the two never drift apart.
+    jtx::Account const vaultAccount("vault", vaultSle->at(sfAccount));
+    env.memoize(vaultAccount);
+    Asset const vaultAsset = vaultSle->at(sfAsset);
+    Number const pseudoBalance = env.balance(vaultAccount, vaultAsset).value();
+    Number const assetsAvailable = vaultSle->at(sfAssetsAvailable);
+    suite.expect(
+        assetsAvailable == pseudoBalance,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"AssetsAvailable vs pseudo-account balance mismatch"});
+}
 
 /**
  * Shared base for the Loan*_test family under src/test/app/lending/.
@@ -195,7 +302,7 @@ protected:
             using namespace jtx;
 
             auto const vaultSle = env.le(keylet::vault(vaultID));
-            return getAssetsTotalScale(vaultSle);
+            return getVaultScale(vaultSle);
         }
     };
 
@@ -293,7 +400,7 @@ protected:
     struct LoanState
     {
         std::uint32_t previousPaymentDate = 0;
-        NetClock::time_point startDate;
+        NetClock::TimePoint startDate;
         std::uint32_t nextPaymentDate = 0;
         std::uint32_t paymentRemaining = 0;
         std::int32_t const loanScale = 0;
@@ -351,7 +458,7 @@ protected:
                 {
                     auto const expectedDebt =
                         env.current()->rules().enabled(featureLendingProtocolV1_1) &&
-                            getVaultVersion(vaultSle) == VaultVersion::CashBasis
+                            getVaultVersion(vaultSle) >= VaultVersion::CashBasis
                         ? principalOutstanding
                         : principalOutstanding + interestOwed;
                     env.test.BEAST_EXPECT(brokerDebt == expectedDebt);
@@ -456,7 +563,7 @@ protected:
                             env.test.BEAST_EXPECT(
                                 vaultSle->at(sfLossUnrealized) ==
                                 (env.current()->rules().enabled(featureLendingProtocolV1_1) &&
-                                         getVaultVersion(vaultSle) == VaultVersion::CashBasis
+                                         getVaultVersion(vaultSle) >= VaultVersion::CashBasis
                                      ? principalOutstanding
                                      : totalValue - managementFeeOutstanding));
                         }
@@ -559,8 +666,8 @@ protected:
         // run in the Investment phase (unless the caller explicitly asked to stay in Subscription).
         if (subscriptionDate && !params.skipPhaseAdvance)
         {
-            using D = NetClock::duration;
-            using Tp = NetClock::time_point;
+            using D = NetClock::Duration;
+            using Tp = NetClock::TimePoint;
             env.close(Tp{D{*subscriptionDate + 1}});
         }
 
@@ -611,8 +718,8 @@ protected:
     LoanState
     getCurrentState(jtx::Env const& env, BrokerInfo const& broker, Keylet const& loanKeylet)
     {
-        using D = NetClock::duration;
-        using Tp = NetClock::time_point;
+        using D = NetClock::Duration;
+        using Tp = NetClock::TimePoint;
 
         // Lookup the current loan state
         if (auto const loan = env.le(loanKeylet); BEAST_EXPECT(loan))
@@ -647,8 +754,8 @@ protected:
         VerifyLoanStatus const& verifyLoanStatus)
     {
         using namespace std::chrono_literals;
-        using D = NetClock::duration;
-        using Tp = NetClock::time_point;
+        using D = NetClock::Duration;
+        using Tp = NetClock::TimePoint;
 
         auto const state = getCurrentState(env, broker, loanKeylet);
         BEAST_EXPECT(state.previousPaymentDate == 0);
@@ -695,7 +802,7 @@ protected:
                     vaultSle->at(sfAssetsTotal) - vaultSle->at(sfAssetsAvailable);
                 auto const unrealizedLoss = vaultSle->at(sfLossUnrealized) +
                     (env.current()->rules().enabled(featureLendingProtocolV1_1) &&
-                             getVaultVersion(vaultSle) == VaultVersion::CashBasis
+                             getVaultVersion(vaultSle) >= VaultVersion::CashBasis
                          ? state.principalOutstanding
                          : state.totalValue - state.managementFeeOutstanding);
 
@@ -722,7 +829,7 @@ protected:
         if (!BEAST_EXPECT(loan))
             return;
         std::uint32_t const dueDate = loan->at(sfNextPaymentDueDate);
-        env.close(NetClock::time_point{NetClock::duration{dueDate}} + std::chrono::seconds{1});
+        env.close(NetClock::TimePoint{NetClock::Duration{dueDate}} + std::chrono::seconds{1});
     }
 
     enum class AssetType { XRP = 0, IOU = 1, MPT = 2 };
@@ -901,17 +1008,6 @@ protected:
             total,
             feeRate,
             asset(brokerParams.vaultDeposit).number().exponent());
-        log << "Loan properties:\n"
-            << "\tPrincipal: " << principal << std::endl
-            << "\tInterest rate: " << interest << std::endl
-            << "\tPayment interval: " << interval << std::endl
-            << "\tManagement Fee Rate: " << feeRate << std::endl
-            << "\tTotal Payments: " << total << std::endl
-            << "\tPeriodic Payment: " << props.periodicPayment << std::endl
-            << "\tTotal Value: " << props.loanState.valueOutstanding << std::endl
-            << "\tManagement Fee: " << props.loanState.managementFeeDue << std::endl
-            << "\tLoan Scale: " << props.loanScale << std::endl
-            << "\tFirst payment principal: " << props.firstPaymentPrincipal << std::endl;
 
         // checkGuards returns a TER, so success is 0
         BEAST_EXPECT(!checkLoanGuards(
@@ -944,7 +1040,6 @@ protected:
 
         describeLoan(env, brokerParams, loanParams, assetType, issuer, lender, borrower);
 
-        // Make the asset
         auto const asset = createAsset(env, assetType, brokerParams, issuer, lender, borrower);
 
         env.close();
@@ -1045,11 +1140,10 @@ protected:
         jtx::Account const& borrower,
         PaymentParameters const& paymentParams = PaymentParameters::defaults())
     {
-        // Make all the individual payments
         using namespace jtx;
         using namespace jtx::loan;
         using namespace std::chrono_literals;
-        using D = NetClock::duration;
+        using D = NetClock::Duration;
 
         bool const showStepBalances = paymentParams.showStepBalances;
 
@@ -1068,11 +1162,11 @@ protected:
 
         // Periodic payment amount will consist of
         // 1. principal outstanding (1000)
-        // 2. interest interest rate (at 12%)
+        // 2. interest rate (at 12%)
         // 3. payment interval (600s)
         // 4. loan service fee (2)
         // Calculate these values without the helper functions
-        // to verify they're working correctly The numbers in
+        // to verify they're working correctly. The numbers in
         // the below BEAST_EXPECTs may not hold across assets.
         auto const periodicRate = loanPeriodicRate(state.interestRate, state.paymentInterval);
         STAmount const roundedPeriodicPayment{
@@ -1256,7 +1350,6 @@ protected:
 
             auto const borrowerBalanceBeforePayment = env.balance(borrower, broker.asset);
 
-            // Make the payment
             env(pay(borrower, loanKeylet.key, transactionAmount, paymentParams.flags));
 
             env.close(D{state.paymentInterval / 2});
@@ -1270,7 +1363,6 @@ protected:
                     adjustment = env.current()->fees().base;
                 }
 
-                // Check the result
                 verifyLoanStatus.checkPayment(
                     state.loanScale,
                     borrower,
@@ -1722,13 +1814,10 @@ protected:
         env.close();
 
         PrettyAmount adjustment = broker.asset(0);
-        if (deleter == borrower)
+        // Need to account for fees if the loan is in XRP
+        if (deleter == borrower && broker.asset.native())
         {
-            // Need to account for fees if the loan is in XRP
-            if (broker.asset.native())
-            {
-                adjustment = env.current()->fees().base;
-            }
+            adjustment = env.current()->fees().base;
         }
 
         // No loans left
@@ -1746,7 +1835,7 @@ protected:
         }
     }
 
-    static std::string
+    static std::string_view
     getCurrencyLabel(Asset const& asset)
     {
         if (asset.native())
@@ -1792,8 +1881,8 @@ protected:
 
         using namespace loan;
         using namespace std::chrono_literals;
-        using D = NetClock::duration;
-        using Tp = NetClock::time_point;
+        using D = NetClock::Duration;
+        using Tp = NetClock::TimePoint;
 
         Account const issuer{"issuer"};
         // For simplicity, lender will be the sole actor for the vault &
@@ -2171,7 +2260,6 @@ protected:
                          lender,
                      })
                 {
-                    // Freeze evan
                     deepfreeze(account);
 
                     // Try to create a loan with a deep frozen line
@@ -2180,7 +2268,6 @@ protected:
                         loanSetFee,
                         Ter(expectedResult));
 
-                    // Unfreeze evan
                     BEAST_EXPECT(unfreeze);
                     unfreeze(account);
 
@@ -2330,7 +2417,6 @@ protected:
                                  std::uint32_t baseFlag,
                                  std::uint32_t txFlags) {
             // toEndOfLife
-            //
             verifyLoanStatus(state);
 
             // Send some bogus pay transactions
@@ -2462,7 +2548,6 @@ protected:
             return [&, baseFlag](
                        Keylet const& loanKeylet, VerifyLoanStatus const& verifyLoanStatus) {
                 // toEndOfLife
-                //
                 auto state = getCurrentState(env, broker, loanKeylet, verifyLoanStatus);
                 env.close(state.startDate + 20s);
                 auto const loanAge = (env.now() - state.startDate).count();
@@ -2519,7 +2604,6 @@ protected:
             return
                 [&, baseFlag](Keylet const& loanKeylet, VerifyLoanStatus const& verifyLoanStatus) {
                     // toEndOfLife
-                    //
 
                     auto state = getCurrentState(env, broker, loanKeylet, verifyLoanStatus);
                     env.close();
@@ -2710,7 +2794,7 @@ protected:
 
                 // Periodic payment amount will consist of
                 // 1. principal outstanding (1000)
-                // 2. interest interest rate (at 12%)
+                // 2. interest rate (at 12%)
                 // 3. payment interval (600s)
                 // 4. loan service fee (2)
                 // Calculate these values without the helper functions
@@ -2917,7 +3001,6 @@ protected:
 
                     env.close();
 
-                    // Make the payment
                     env(pay(borrower, loanKeylet.key, transactionAmount));
 
                     env.close();
@@ -2929,7 +3012,6 @@ protected:
                         adjustment = env.current()->fees().base;
                     }
 
-                    // Check the result
                     verifyLoanStatus.checkPayment(
                         state.loanScale,
                         borrower,
@@ -2988,8 +3070,6 @@ protected:
             });
 
 #if LOAN_TODO
-        // TODO
-
         /*
         LoanPay fails with tecINVARIANT_FAILED  error when loan_broker(also
         borrower) tries to do the payment. Here's the scenario: Create a XRP

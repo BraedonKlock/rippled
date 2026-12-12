@@ -19,17 +19,24 @@
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
 
+#include <xrpld/rpc/Context.h>
+#include <xrpld/rpc/RPCHandler.h>
+#include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/detail/Tuning.h>
+
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/core/Job.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Protocol.h>
@@ -40,8 +47,12 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/nft.h>
+#include <xrpl/resource/Charge.h>
+#include <xrpl/resource/Consumer.h>
+#include <xrpl/resource/Fees.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -2686,7 +2697,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             BEAST_EXPECT(ownerCount(env, minter) == 3);
             BEAST_EXPECT(ownerCount(env, buyer) == 0);
 
-            // Both the offer creator and and destination should be able to
+            // Both the offer creator and destination should be able to
             // cancel the offers.
             env(token::cancelOffer(buyer, {offerMinterToBuyer}));
             env(token::cancelOffer(minter, {offerMinterToIssuer}));
@@ -3401,8 +3412,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
 
             if (features[fixCleanup3_1_3])
             {
-                // The buy offer was deleted, so no need to cancel it
-                // The sell offer still exists, so we can cancel it
                 env(token::cancelOffer(buyer, {buyOffer1}));
                 buyerCount--;
             }
@@ -3572,7 +3581,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             env(token::brokerOffers(issuer, buyOffer1, sellOffer1), Ter(tecEXPIRED));
             env.close();
 
-            // The expired offers are still in the ledger.
             BEAST_EXPECT(ownerCount(env, issuer) == 0);
             if (!features[fixCleanup3_1_3])
             {
@@ -4543,8 +4551,8 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         // At the moment issuer and minter cannot delete themselves.
         //  o issuer has an issued NFT in the ledger.
         //  o minter owns an NFT.
-        env(acctdelete(issuer, daria), Fee(XRP(50)), Ter(tecHAS_OBLIGATIONS));
-        env(acctdelete(minter, daria), Fee(XRP(50)), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(issuer, daria), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(minter, daria), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // Let enough ledgers pass so the account delete transactions are
@@ -4563,7 +4571,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
 
         // It should be possible for becky to delete herself, even though
         // becky has an active NFT offer.
-        env(acctdelete(becky, daria), Fee(XRP(50)));
+        env(acctdelete(becky, daria));
         env.close();
 
         // minter accepts carla's offer.
@@ -4572,14 +4580,14 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
 
         // Now it should be possible for minter to delete themselves since
         // they no longer own an NFT.
-        env(acctdelete(minter, daria), Fee(XRP(50)));
+        env(acctdelete(minter, daria));
         env.close();
 
         // 1. issuer cannot delete themselves because they issued an NFT that
         //    is still in the ledger.
         // 2. carla owns an NFT, so she cannot delete herself.
-        env(acctdelete(issuer, daria), Fee(XRP(50)), Ter(tecHAS_OBLIGATIONS));
-        env(acctdelete(carla, daria), Fee(XRP(50)), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(issuer, daria), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(carla, daria), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // Let enough ledgers pass so the account delete transactions are
@@ -4592,8 +4600,8 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         env(token::burn(carla, nftId));
         env.close();
 
-        env(acctdelete(issuer, daria), Fee(XRP(50)));
-        env(acctdelete(carla, daria), Fee(XRP(50)));
+        env(acctdelete(issuer, daria));
+        env(acctdelete(carla, daria));
         env.close();
     }
 
@@ -4653,18 +4661,22 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
                     if (expect(
                             nftOffers.isMember(jss::result), "expected \"result\"", __FILE__, line))
                     {
-                        if (expect(
-                                nftOffers[jss::result].isMember(jss::error),
-                                "expected \"error\"",
-                                __FILE__,
-                                line))
-                        {
-                            expect(
-                                nftOffers[jss::result][jss::error].asString() == "objectNotFound",
-                                "expected \"objectNotFound\"",
-                                __FILE__,
-                                line);
-                        }
+                        json::Value const& result = nftOffers[jss::result];
+                        expect(
+                            result[jss::error].asString() == "objectNotFound",
+                            "expected \"objectNotFound\"",
+                            __FILE__,
+                            line);
+                        expect(
+                            result[jss::error_code] == RpcObjectNotFound,
+                            "expected RpcObjectNotFound",
+                            __FILE__,
+                            line);
+                        expect(
+                            result[jss::error_message] == "The requested object was not found.",
+                            "expected \"The requested object was not found.\"",
+                            __FILE__,
+                            line);
                     }
                     break;
                 }
@@ -4860,11 +4872,15 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             // Sell-side marker passed to nft_buy_offers.
             json::Value const result = queryWithMarker("nft_buy_offers", sellOfferIndex);
             BEAST_EXPECT(result[jss::error].asString() == "invalidParams");
+            BEAST_EXPECT(result[jss::error_code] == RpcInvalidParams);
+            BEAST_EXPECT(result[jss::error_message] == "Invalid parameters.");
         }
         {
             // Buy-side marker passed to nft_sell_offers.
             json::Value const result = queryWithMarker("nft_sell_offers", buyOfferIndex);
             BEAST_EXPECT(result[jss::error].asString() == "invalidParams");
+            BEAST_EXPECT(result[jss::error_code] == RpcInvalidParams);
+            BEAST_EXPECT(result[jss::error_message] == "Invalid parameters.");
         }
 
         // A same-side marker is still accepted.  With a single offer on each
@@ -4876,6 +4892,176 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         {
             json::Value const result = queryWithMarker("nft_sell_offers", sellOfferIndex);
             BEAST_EXPECT(!result.isMember(jss::error));
+        }
+    }
+
+    void
+    testNftXxxOffersInvalidParams(FeatureBitset features)
+    {
+        testcase("nft_buy_offers and nft_sell_offers invalid params");
+
+        using namespace test::jtx;
+
+        Env env{*this, features};
+
+        Account const issuer{"issuer"};
+        Account const buyer{"buyer"};
+
+        env.fund(XRP(10000), issuer, buyer);
+        env.close();
+
+        UInt256 const nftID{token::getNextID(env, issuer, 0u, tfTransferable)};
+        env(token::mint(issuer, 0), Txflags(tfTransferable));
+        env.close();
+
+        env(token::createOffer(issuer, nftID, XRP(100)), Txflags(tfSellNFToken));
+        env(token::createOffer(issuer, nftID, XRP(200)), Txflags(tfSellNFToken));
+        env(token::createOffer(buyer, nftID, XRP(50)), token::Owner(issuer));
+        env(token::createOffer(buyer, nftID, XRP(60)), token::Owner(issuer));
+        env.close();
+
+        for (auto const* request : {"nft_buy_offers", "nft_sell_offers"})
+        {
+            auto const query = [&env, request](json::Value const& params) {
+                return env.rpc("json", request, to_string(params))[jss::result];
+            };
+            auto const withField = [&nftID](json::StaticString field, json::Value value) {
+                json::Value params;
+                params[jss::nft_id] = to_string(nftID);
+                params[field] = std::move(value);
+                return params;
+            };
+            auto const expectError = [this](json::Value const& result, std::string const& message) {
+                BEAST_EXPECT(result[jss::error] == "invalidParams");
+                BEAST_EXPECT(result[jss::error_message] == message);
+            };
+
+            expectError(query(json::ValueType::Object), "Missing field 'nft_id'.");
+            for (json::Value const& nftId : {
+                     json::Value{"NOTHEX"},
+                     json::Value{json::ValueType::Array},
+                     json::Value{json::ValueType::Object},
+                 })
+            {
+                json::Value params;
+                params[jss::nft_id] = nftId;
+                expectError(query(params), "Invalid field 'nft_id'.");
+            }
+
+            expectError(
+                query(withField(jss::limit, "1")), "Invalid field 'limit', not unsigned integer.");
+            expectError(
+                query(withField(jss::limit, -1)), "Invalid field 'limit', not unsigned integer.");
+            expectError(query(withField(jss::limit, 0)), "Invalid field 'limit'.");
+            {
+                json::Value const result = query(withField(jss::limit, json::ValueType::Null));
+                BEAST_EXPECT(!result.isMember(jss::error));
+                BEAST_EXPECT(result[jss::offers].size() == 2);
+            }
+            {
+                json::Value const result = query(withField(jss::limit, 1));
+                BEAST_EXPECT(!result.isMember(jss::error));
+                BEAST_EXPECT(result[jss::offers].size() == 1);
+                BEAST_EXPECT(result[jss::limit] == 1);
+                BEAST_EXPECT(result.isMember(jss::marker));
+            }
+
+            expectError(query(withField(jss::marker, 5)), "Invalid field 'marker', not string.");
+            expectError(query(withField(jss::marker, "NOTHEX")), "Invalid parameters.");
+        }
+    }
+
+    void
+    testNftXxxOffersNonAdminLimit(FeatureBitset features)
+    {
+        testcase("nft_buy_offers and nft_sell_offers non-admin limit");
+
+        using namespace test::jtx;
+
+        Env env{*this, features};
+
+        Account const issuer{"issuer"};
+        Account const buyer{"buyer"};
+
+        env.fund(XRP(1000000), issuer, buyer);
+        env.close();
+
+        UInt256 const nftID{token::getNextID(env, issuer, 0u, tfTransferable)};
+        env(token::mint(issuer, 0), Txflags(tfTransferable));
+        env.close();
+
+        auto const& range = rpc::tuning::kNftOffers;
+        for (auto i = 1u; i <= range.rmax + 1; ++i)
+        {
+            env(token::createOffer(issuer, nftID, XRP(i)), Txflags(tfSellNFToken));
+            env(token::createOffer(buyer, nftID, XRP(i)), token::Owner(issuer));
+            if (i % 5 == 0)
+                env.close();
+        }
+        env.close();
+
+        auto const userQuery = [this, &env, &nftID](char const* request, unsigned int limit) {
+            auto& app = env.app();
+            resource::Charge loadType = resource::kFeeReferenceRpc;
+            resource::Consumer c;
+            rpc::JsonContext context{
+                {
+                    .j = env.journal,
+                    .app = app,
+                    .loadType = loadType,
+                    .netOps = app.getOPs(),
+                    .ledgerMaster = app.getLedgerMaster(),
+                    .consumer = c,
+                    .role = Role::USER,
+                    .coro = {},
+                    .infoSub = {},
+                    .apiVersion = rpc::kApiVersionIfUnspecified,
+                },
+                {},
+                // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+                {},
+            };
+
+            json::Value params;
+            params[jss::command] = request;
+            params[jss::nft_id] = to_string(nftID);
+            params[jss::limit] = limit;
+
+            json::Value result;
+            Gate g;
+            auto const job =
+                app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
+                    context.params = std::move(params);
+                    context.coro = coro;
+                    rpc::doCommand(context, result);
+                    g.signal();
+                });
+            if (!BEAST_EXPECT(job))
+                return result;
+
+            using namespace std::chrono_literals;
+            BEAST_EXPECT(g.waitFor(5s));
+            job->join();
+
+            return result;
+        };
+
+        for (auto const* request : {"nft_buy_offers", "nft_sell_offers"})
+        {
+            {
+                json::Value const result = userQuery(request, 1);
+                BEAST_EXPECT(!result.isMember(jss::error));
+                BEAST_EXPECT(result[jss::offers].size() == range.rmin);
+                BEAST_EXPECT(result[jss::limit] == range.rmin);
+                BEAST_EXPECT(result.isMember(jss::marker));
+            }
+            {
+                json::Value const result = userQuery(request, range.rmax * 2);
+                BEAST_EXPECT(!result.isMember(jss::error));
+                BEAST_EXPECT(result[jss::offers].size() == range.rmax);
+                BEAST_EXPECT(result[jss::limit] == range.rmax);
+                BEAST_EXPECT(result.isMember(jss::marker));
+            }
         }
     }
 
@@ -5128,7 +5314,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
 
             {
                 // Buyer attempts to send 100% of their balance of an IOU
-                // (sellside)
+                // (sell side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createSellOffer(minter, nftID, gwXAU(1000));
@@ -5140,7 +5326,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Buyer attempts to send 100% of their balance of an IOU
-                // (buyside)
+                // (buy side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createBuyOffer(buyer, minter, nftID, gwXAU(1000));
@@ -5153,7 +5339,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Buyer attempts to send an amount less than 100% of their
                 // balance of an IOU, but such that the addition of the transfer
-                // fee would be greater than the buyer's balance (sellside)
+                // fee would be greater than the buyer's balance (sell side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createSellOffer(minter, nftID, gwXAU(995));
@@ -5166,7 +5352,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Buyer attempts to send an amount less than 100% of their
                 // balance of an IOU, but such that the addition of the transfer
-                // fee would be greater than the buyer's balance (buyside)
+                // fee would be greater than the buyer's balance (buy side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createBuyOffer(buyer, minter, nftID, gwXAU(995));
@@ -5180,7 +5366,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
                 // Buyer attempts to send an amount less than 100% of their
                 // balance of an IOU with a transfer fee, and such that the
                 // addition of the transfer fee is still less than their balance
-                // (sellside)
+                // (sell side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createSellOffer(minter, nftID, gwXAU(900));
@@ -5196,7 +5382,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
                 // Buyer attempts to send an amount less than 100% of their
                 // balance of an IOU with a transfer fee, and such that the
                 // addition of the transfer fee is still less than their balance
-                // (buyside)
+                // (buy side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createBuyOffer(buyer, minter, nftID, gwXAU(900));
@@ -5212,7 +5398,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
                 // Buyer attempts to send an amount less than 100% of their
                 // balance of an IOU with a transfer fee, and such that the
                 // addition of the transfer fee is equal than their balance
-                // (sellside)
+                // (sell side)
                 reinitializeTrustLineBalances();
 
                 // pay them an additional XAU 20 to cover transfer rate
@@ -5233,7 +5419,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
                 // Buyer attempts to send an amount less than 100% of their
                 // balance of an IOU with a transfer fee, and such that the
                 // addition of the transfer fee is equal than their balance
-                // (buyside)
+                // (buy side)
                 reinitializeTrustLineBalances();
 
                 // pay them an additional XAU 20 to cover transfer rate
@@ -5252,7 +5438,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Gateway attempts to buy NFT with their own IOU - no
-                // transfer fee is calculated here (sellside)
+                // transfer fee is calculated here (sell side)
                 reinitializeTrustLineBalances();
 
                 auto const nftID = mintNFT(minter);
@@ -5266,7 +5452,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Gateway attempts to buy NFT with their own IOU - no
-                // transfer fee is calculated here (buyside)
+                // transfer fee is calculated here (buy side)
                 reinitializeTrustLineBalances();
 
                 auto const nftID = mintNFT(minter);
@@ -5281,7 +5467,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Gateway attempts to buy NFT with their own IOU for more
-                // than minter trusts (sellside)
+                // than minter trusts (sell side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createSellOffer(minter, nftID, gwXAU(5000));
@@ -5294,7 +5480,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Gateway attempts to buy NFT with their own IOU for more
-                // than minter trusts (buyside)
+                // than minter trusts (buy side)
                 reinitializeTrustLineBalances();
 
                 auto const nftID = mintNFT(minter);
@@ -5310,7 +5496,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Gateway is the NFT minter and attempts to sell NFT for an
                 // amount that would be greater than a balance if there were a
-                // transfer fee calculated in this transaction. (sellside)
+                // transfer fee calculated in this transaction. (sell side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(gw);
                 auto const offerID = createSellOffer(gw, nftID, gwXAU(1000));
@@ -5323,7 +5509,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Gateway is the NFT minter and attempts to sell NFT for an
                 // amount that would be greater than a balance if there were a
-                // transfer fee calculated in this transaction. (buyside)
+                // transfer fee calculated in this transaction. (buy side)
                 reinitializeTrustLineBalances();
 
                 auto const nftID = mintNFT(gw);
@@ -5337,7 +5523,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Gateway is the NFT minter and attempts to sell NFT for an
                 // amount that is greater than a balance before transfer fees.
-                // (sellside)
+                // (sell side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(gw);
                 auto const offerID = createSellOffer(gw, nftID, gwXAU(2000));
@@ -5349,7 +5535,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Gateway is the NFT minter and attempts to sell NFT for an
                 // amount that is greater than a balance before transfer fees.
-                // (buyside)
+                // (buy side)
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(gw);
                 auto const offerID = createBuyOffer(buyer, gw, nftID, gwXAU(2000));
@@ -5360,7 +5546,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Minter attempts to sell the token for XPB 10, which they
-                // have no trust line for and buyer has kNone of (sellside).
+                // have no trust line for and buyer has kNone of (sell side).
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createSellOffer(minter, nftID, gwXPB(10));
@@ -5371,7 +5557,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // Minter attempts to sell the token for XPB 10, which they
-                // have no trust line for and buyer has kNone of (buyside).
+                // have no trust line for and buyer has kNone of (buy side).
                 reinitializeTrustLineBalances();
                 auto const nftID = mintNFT(minter);
                 auto const offerID = createBuyOffer(
@@ -5384,7 +5570,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Minter attempts to sell the token for XPB 10 and the buyer
                 // has it but the minter has no trust line. Trust line is
-                // created as a result of the tx (sellside).
+                // created as a result of the tx (sell side).
                 reinitializeTrustLineBalances();
                 env(pay(gw, buyer, gwXPB(100)));
                 env.close();
@@ -5402,7 +5588,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             {
                 // Minter attempts to sell the token for XPB 10 and the buyer
                 // has it but the minter has no trust line. Trust line is
-                // created as a result of the tx (buyside).
+                // created as a result of the tx (buy side).
                 reinitializeTrustLineBalances();
                 env(pay(gw, buyer, gwXPB(100)));
                 env.close();
@@ -5419,7 +5605,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // There is a transfer fee on the NFT and buyer has exact
-                // amount (sellside)
+                // amount (sell side)
                 reinitializeTrustLineBalances();
 
                 // secondarySeller has to sell it because transfer fees only
@@ -5439,7 +5625,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // There is a transfer fee on the NFT and buyer has exact
-                // amount (buyside)
+                // amount (buy side)
                 reinitializeTrustLineBalances();
 
                 // secondarySeller has to sell it because transfer fees only
@@ -5459,7 +5645,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // There is a transfer fee on the NFT and buyer has enough
-                // (sellside)
+                // (sell side)
                 reinitializeTrustLineBalances();
 
                 // secondarySeller has to sell it because transfer fees only
@@ -5483,7 +5669,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             }
             {
                 // There is a transfer fee on the NFT and buyer has enough
-                // (buyside)
+                // (buy side)
                 reinitializeTrustLineBalances();
 
                 // secondarySeller has to sell it because transfer fees only
@@ -5737,8 +5923,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
 
             // alice's account is deleted
             Keylet const aliceAcctKey{keylet::account(alice.id())};
-            auto const acctDelFee{drops(env.current()->fees().increment)};
-            env(acctdelete(alice, becky), Fee(acctDelFee));
+            env(acctdelete(alice, becky));
             env.close();
 
             // alice's account root is gone from the most recently
@@ -5808,8 +5993,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.closed()->exists(aliceAcctKey));
             BEAST_EXPECT(env.current()->exists(aliceAcctKey));
 
-            auto const acctDelFee{drops(env.current()->fees().increment)};
-
             // alice tries to delete her account, but is unsuccessful.
             // Due to authorized minting, alice's account sequence does not
             // advance while minter mints NFTokens for her.
@@ -5817,7 +6000,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             // MintedNFTokens + 256> enabled by this amendment will enforce
             // alice to wait for more ledgers to close before she can
             // delete her account, to prevent duplicate NFTokenIDs
-            env(acctdelete(alice, becky), Fee(acctDelFee), Ter(tecTOO_SOON));
+            env(acctdelete(alice, becky), Ter(tecTOO_SOON));
             env.close();
 
             // alice's account is still present
@@ -5829,7 +6012,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             incLgrSeqForFixNftRemint(env, alice);
 
             // alice's account is deleted
-            env(acctdelete(alice, becky), Fee(acctDelFee));
+            env(acctdelete(alice, becky));
             env.close();
 
             // alice's account root is gone from the most recently
@@ -5907,16 +6090,12 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.closed()->exists(aliceAcctKey));
             BEAST_EXPECT(env.current()->exists(aliceAcctKey));
 
-            auto const acctDelFee{drops(env.current()->fees().increment)};
-
             // alice tries to delete her account, but is unsuccessful.
-            // Due to authorized minting, alice's account sequence does not
-            // advance while minter mints NFTokens for her using tickets.
             // The new account deletion restriction <FirstNFTokenSequence +
             // MintedNFTokens + 256> enabled by this amendment will enforce
             // alice to wait for more ledgers to close before she can
             // delete her account, to prevent duplicate NFTokenIDs
-            env(acctdelete(alice, becky), Fee(acctDelFee), Ter(tecTOO_SOON));
+            env(acctdelete(alice, becky), Ter(tecTOO_SOON));
             env.close();
 
             // alice's account is still present
@@ -5928,7 +6107,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             incLgrSeqForFixNftRemint(env, alice);
 
             // alice's account is deleted
-            env(acctdelete(alice, becky), Fee(acctDelFee));
+            env(acctdelete(alice, becky));
             env.close();
 
             // alice's account root is gone from the most recently
@@ -5955,8 +6134,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             env(token::burn(alice, remintNFTokenID));
             env.close();
 
-            // The new NFT minted will not have the same ID
-            // as any of the NFTs authorized minter minted using tickets
             BEAST_EXPECT(std::ranges::find(nftIDs, remintNFTokenID) == nftIDs.end());
         }
         // When an authorized minter mints and burns a batch of NFTokens using
@@ -6018,8 +6195,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         // MintedNFTokens + 256> enabled by this amendment will enforce
         // alice to wait for more ledgers to close before she can delete her
         // account, to prevent duplicate NFTokenIDs
-        auto const acctDelFee{drops(env.current()->fees().increment)};
-        env(acctdelete(alice, becky), Fee(acctDelFee), Ter(tecTOO_SOON));
+        env(acctdelete(alice, becky), Ter(tecTOO_SOON));
         env.close();
 
         // alice's account is still present
@@ -6031,7 +6207,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         incLgrSeqForFixNftRemint(env, alice);
 
         // alice's account is deleted
-        env(acctdelete(alice, becky), Fee(acctDelFee));
+        env(acctdelete(alice, becky));
         env.close();
 
         // alice's account root is gone from the most recently
@@ -7601,6 +7777,8 @@ protected:
         testNFTokenDeleteAccount(features);
         testNftXxxOffers(features);
         testNftXxxOffersMarkerWrongSide(features);
+        testNftXxxOffersInvalidParams(features);
+        testNftXxxOffersNonAdminLimit(features);
         testNFTokenNegOffer(features);
         testIOUWithTransferFee(features);
         testBrokeredSaleToSelf(features);
@@ -7621,6 +7799,7 @@ public:
     run() override
     {
         testWithFeats(allFeatures_ - featureNFTokenMintOffer - featureDynamicNFT - fixCleanup3_1_3);
+        testCreateOfferExpiration(allFeatures_ - fixCleanup3_6_0);
     }
 };
 

@@ -49,6 +49,12 @@ namespace xrpl {
 
 class VaultScale_test : public VaultTestBase
 {
+    // The IOU precision-boundary bugs in this suite probe the STAmount
+    // 16-digit mantissa cliff (~1e16). FixedPrecision's Open-zone cap
+    // (9e(15-Scale)) makes that value unreachable at any Scale, so these
+    // scenarios cannot be reproduced under V1.2 by construction.
+    FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_2};
+
 private:
     void
     testScaleIOU()
@@ -77,7 +83,7 @@ private:
                 // attaching a loan broker). featureLendingProtocolV1_1 adds a
                 // closed-ended vault gate on LoanBrokerSet::preclaim and is
                 // orthogonal to what this suite asserts, so strip it here.
-                Env env{*this, testableAmendments() - featureLendingProtocolV1_1};
+                Env env{*this, cashBasisAll_ - featureLendingProtocolV1_1};
                 Account const owner{"owner"};
                 Account const issuer{"issuer"};
                 Account const depositor{"depositor"};
@@ -1075,7 +1081,6 @@ private:
             static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1);
         BEAST_EXPECT(maxInt64Plus1 == "9223372036854775808");
 
-        // Naming things is hard
         auto const maxInt64Plus2 = std::to_string(
             static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 2);
         BEAST_EXPECT(maxInt64Plus2 == "9223372036854775809");
@@ -1377,8 +1382,8 @@ public:
     run() override
     {
         testScaleIOU();
-        testAssetsMaximum(all_ - fixCleanup3_5_0);
-        testAssetsMaximum(all_);
+        testAssetsMaximum(cashBasisAll_ - fixCleanup3_5_0);
+        testAssetsMaximum(cashBasisAll_);
     }
 };
 

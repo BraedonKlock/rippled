@@ -1,3 +1,4 @@
+// cspell:words mulratio swapout
 
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
@@ -70,7 +71,6 @@ class AMMCalc_test : public beast::unit_test::Suite
             if (match[1] == "XRP")
             {
                 return XRP(std::stoll(match[2]));
-                // drops
             }
             if (match[1] == "XRPA")
             {
@@ -425,7 +425,6 @@ class AMMCalc_test : public beast::unit_test::Suite
                                 pool->first,
                                 Quality{offer->first},
                                 fee,
-                                env.current()->rules(),
                                 beast::Journal(beast::Journal::getNullSink()));
                             ammOffer)
                         {

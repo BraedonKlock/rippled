@@ -20,6 +20,7 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STTakesAsset.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -625,7 +626,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::string name;
             Number principalOutstanding;
             TenthBips32 lateInterestRate;
-            NetClock::time_point parentCloseTime;
+            NetClock::TimePoint parentCloseTime;
             std::uint32_t nextPaymentDueDate;
             Number expectedLateInterest;
         };
@@ -635,7 +636,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "On-time payment",
                 .principalOutstanding = Number{1'000},
                 .lateInterestRate = TenthBips32{10'000},  // 10%
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .nextPaymentDueDate = 3'000,
                 .expectedLateInterest = Number{0},
             },
@@ -643,7 +644,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Early payment",
                 .principalOutstanding = Number{1'000},
                 .lateInterestRate = TenthBips32{10'000},  // 10%
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .nextPaymentDueDate = 4'000,
                 .expectedLateInterest = Number{0},
             },
@@ -651,7 +652,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "No principal outstanding",
                 .principalOutstanding = Number{0},
                 .lateInterestRate = TenthBips32{10'000},  // 10%
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .nextPaymentDueDate = 2'000,
                 .expectedLateInterest = Number{0},
             },
@@ -659,7 +660,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "No late interest rate",
                 .principalOutstanding = Number{1'000},
                 .lateInterestRate = TenthBips32{0},  // 0%
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .nextPaymentDueDate = 2'000,
                 .expectedLateInterest = Number{0},
             },
@@ -667,7 +668,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Late payment",
                 .principalOutstanding = Number{1'000},
                 .lateInterestRate = TenthBips32{100'000},  // 100%
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .nextPaymentDueDate = 2'000,
                 .expectedLateInterest = Number{317097919837645865, -19},  // from calc
             },
@@ -699,7 +700,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::string name;
             Number principalOutstanding;
             Number periodicRate;
-            NetClock::time_point parentCloseTime;
+            NetClock::TimePoint parentCloseTime;
             std::uint32_t startDate;
             std::uint32_t prevPaymentDate;
             std::uint32_t paymentInterval;
@@ -711,7 +712,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Zero principal outstanding",
                 .principalOutstanding = Number{0},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .startDate = 2'000,
                 .prevPaymentDate = 2'500,
                 .paymentInterval = 30 * 24 * 60 * 60,
@@ -721,7 +722,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Before start date",
                 .principalOutstanding = Number{1'000},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{1'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{1'000}},
                 .startDate = 2'000,
                 .prevPaymentDate = 1'500,
                 .paymentInterval = 30 * 24 * 60 * 60,
@@ -731,7 +732,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Zero periodic rate",
                 .principalOutstanding = Number{1'000},
                 .periodicRate = Number{0},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .startDate = 2'000,
                 .prevPaymentDate = 2'500,
                 .paymentInterval = 30 * 24 * 60 * 60,
@@ -741,7 +742,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Zero payment interval",
                 .principalOutstanding = Number{1'000},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .startDate = 2'000,
                 .prevPaymentDate = 2'500,
                 .paymentInterval = 0,
@@ -751,7 +752,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Standard case",
                 .principalOutstanding = Number{1'000},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .startDate = 1'000,
                 .prevPaymentDate = 2'000,
                 .paymentInterval = 30 * 24 * 60 * 60,
@@ -790,7 +791,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::string name;
             Number rawPrincipalOutstanding;
             Number periodicRate;
-            NetClock::time_point parentCloseTime;
+            NetClock::TimePoint parentCloseTime;
             std::uint32_t paymentInterval;
             std::uint32_t prevPaymentDate;
             std::uint32_t startDate;
@@ -803,7 +804,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Zero principal outstanding",
                 .rawPrincipalOutstanding = Number{0},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .paymentInterval = 30 * 24 * 60 * 60,
                 .prevPaymentDate = 2'000,
                 .startDate = 1'000,
@@ -814,7 +815,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Zero close interest rate",
                 .rawPrincipalOutstanding = Number{1'000},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .paymentInterval = 30 * 24 * 60 * 60,
                 .prevPaymentDate = 2'000,
                 .startDate = 1'000,
@@ -825,7 +826,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .name = "Standard case",
                 .rawPrincipalOutstanding = Number{1'000},
                 .periodicRate = Number{5, -2},
-                .parentCloseTime = NetClock::time_point{NetClock::duration{3'000}},
+                .parentCloseTime = NetClock::TimePoint{NetClock::Duration{3'000}},
                 .paymentInterval = 30 * 24 * 60 * 60,
                 .prevPaymentDate = 2'000,
                 .startDate = 1'000,
@@ -1697,7 +1698,6 @@ class LendingHelpers_test : public beast::unit_test::Suite
         Number const interestDue{75};
 
         auto const legacyVault = makeVaultSle();
-        auto const cashBasisVault = makeVaultSle(VaultVersion::CashBasis);
 
         {
             testcase(
@@ -1713,14 +1713,17 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
         {
             testcase(
-                "loanOriginationDeltas dispatcher: amendment enabled, LEVersion == "
-                "VaultVersion::CashBasis picks CashBasis");
+                "loanOriginationDeltas dispatcher: CashBasis and FixedPrecision "
+                "Vaults pick cash-basis accounting");
             Env const env{*this};
-            auto const deltas =
-                loanOriginationDeltas(cashBasisVault, principalRequested, interestDue);
-            auto const expected = xrpl::cash_basis::loanOriginationDeltas(principalRequested);
-            BEAST_EXPECT(deltas.assetsTotalDelta == expected.assetsTotalDelta);
-            BEAST_EXPECT(deltas.debtTotalDelta == expected.debtTotalDelta);
+            for (auto const version : {VaultVersion::CashBasis, VaultVersion::FixedPrecision})
+            {
+                auto const deltas =
+                    loanOriginationDeltas(makeVaultSle(version), principalRequested, interestDue);
+                auto const expected = xrpl::cash_basis::loanOriginationDeltas(principalRequested);
+                BEAST_EXPECT(deltas.assetsTotalDelta == expected.assetsTotalDelta);
+                BEAST_EXPECT(deltas.debtTotalDelta == expected.debtTotalDelta);
+            }
         }
     }
 
@@ -1735,7 +1738,6 @@ class LendingHelpers_test : public beast::unit_test::Suite
         Number const interestDue{101};
 
         auto const legacyVault = makeVaultSle(std::nullopt, vaultMaximum, vaultTotal);
-        auto const cashBasisVault = makeVaultSle(VaultVersion::CashBasis, vaultMaximum, vaultTotal);
 
         {
             testcase(
@@ -1750,12 +1752,16 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
         {
             testcase(
-                "loanOriginationExceedsVaultMaximum dispatcher: amendment enabled, LEVersion == "
-                "VaultVersion::CashBasis picks CashBasis");
+                "loanOriginationExceedsVaultMaximum dispatcher: CashBasis and "
+                "FixedPrecision Vaults pick cash-basis accounting");
             Env const env{*this};
-            BEAST_EXPECT(
-                loanOriginationExceedsVaultMaximum(cashBasisVault, vaultTotal, interestDue) ==
-                false);
+            for (auto const version : {VaultVersion::CashBasis, VaultVersion::FixedPrecision})
+            {
+                BEAST_EXPECT(
+                    loanOriginationExceedsVaultMaximum(
+                        makeVaultSle(version, vaultMaximum, vaultTotal), vaultTotal, interestDue) ==
+                    false);
+            }
         }
     }
 
@@ -1765,7 +1771,6 @@ class LendingHelpers_test : public beast::unit_test::Suite
         using namespace jtx;
 
         auto const legacyVault = makeVaultSle();
-        auto const cashBasisVault = makeVaultSle(VaultVersion::CashBasis);
 
         {
             testcase(
@@ -1780,13 +1785,16 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
         {
             testcase(
-                "loanVaultExposure dispatcher: amendment enabled, LEVersion == "
-                "VaultVersion::CashBasis "
-                "picks CashBasis");
+                "loanVaultExposure dispatcher: CashBasis and FixedPrecision "
+                "Vaults pick cash-basis accounting");
             Env const env{*this};
             auto const sle = makeLoanSle(Number{1'000}, Number{800}, Number{50});
-            BEAST_EXPECT(
-                loanVaultExposure(cashBasisVault, sle) == xrpl::cash_basis::loanVaultExposure(sle));
+            for (auto const version : {VaultVersion::CashBasis, VaultVersion::FixedPrecision})
+            {
+                BEAST_EXPECT(
+                    loanVaultExposure(makeVaultSle(version), sle) ==
+                    xrpl::cash_basis::loanVaultExposure(sle));
+            }
         }
     }
 
@@ -1803,7 +1811,6 @@ class LendingHelpers_test : public beast::unit_test::Suite
         };
 
         auto const legacyVault = makeVaultSle();
-        auto const cashBasisVault = makeVaultSle(VaultVersion::CashBasis);
 
         {
             testcase(
@@ -1818,14 +1825,16 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
         {
             testcase(
-                "loanPaymentDeltas dispatcher: amendment enabled, LEVersion == "
-                "VaultVersion::CashBasis "
-                "picks CashBasis");
+                "loanPaymentDeltas dispatcher: CashBasis and FixedPrecision "
+                "Vaults pick cash-basis accounting");
             Env const env{*this};
-            auto const deltas = loanPaymentDeltas(cashBasisVault, parts);
-            auto const expected = xrpl::cash_basis::loanPaymentDeltas(parts);
-            BEAST_EXPECT(deltas.assetsTotalDelta == expected.assetsTotalDelta);
-            BEAST_EXPECT(deltas.debtTotalDelta == expected.debtTotalDelta);
+            for (auto const version : {VaultVersion::CashBasis, VaultVersion::FixedPrecision})
+            {
+                auto const deltas = loanPaymentDeltas(makeVaultSle(version), parts);
+                auto const expected = xrpl::cash_basis::loanPaymentDeltas(parts);
+                BEAST_EXPECT(deltas.assetsTotalDelta == expected.assetsTotalDelta);
+                BEAST_EXPECT(deltas.debtTotalDelta == expected.debtTotalDelta);
+            }
         }
     }
 
@@ -1877,6 +1886,17 @@ public:
                 .amount = STAmount{iou, Number{1, -13}},
                 .expected = tesSUCCESS,
             },
+            {
+                // CoverAvailable 1e10 is exponent -5. 1e-6 is non-zero at
+                // FixedPrecision P=6, but ToNearest at the live cover
+                // exponent rounds it to zero. Withdraw/clawback skip this
+                // helper for FixedPrecision so a re-fining outflow can
+                // succeed.
+                .name = "Coarsened live scale rejects re-fining amount",
+                .coverAvailable = Number{1, 10},
+                .amount = STAmount{iou, Number{1, -6}},
+                .expected = tecPRECISION_LOSS,
+            },
         };
 
         Env const env{*this};
@@ -1906,6 +1926,26 @@ public:
                     envOff.journal,
                     "test") == tesSUCCESS);
         }
+
+        testcase("minimumBrokerCover: FixedPrecision uses base scale");
+        auto const makeVault = [&](VaultVersion version) {
+            auto vault = std::make_shared<SLE>(ltVAULT, uint256{2u});
+            vault->setFieldIssue(sfAsset, STIssue{sfAsset, iou});
+            vault->at(sfAssetsTotal) = Number{1};
+            vault->at(sfScale) = 6;
+            vault->at(sfLEVersion) = std::to_underlying(version);
+            associateAsset(*vault, iou);
+            return vault;
+        };
+
+        Number const debtTotal{15, -2};
+        TenthBips32 const coverRate{1};
+        BEAST_EXPECT(
+            (minimumBrokerCover(debtTotal, coverRate, makeVault(VaultVersion::FixedPrecision)) ==
+             Number{2, -6}));
+        BEAST_EXPECT(
+            (minimumBrokerCover(debtTotal, coverRate, makeVault(VaultVersion::CashBasis)) ==
+             Number{15, -7}));
     }
 
     // Targeted unit test for getLoanDefaultFreezeExemptAccounts(): builds a real

@@ -33,6 +33,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
@@ -318,7 +319,9 @@ public:
             g.signal();
         });
         BEAST_EXPECT(g.waitFor(5s));
-        BEAST_EXPECT(result.isMember(jss::error));
+        BEAST_EXPECT(result[jss::error] == "srcCurMalformed");
+        BEAST_EXPECT(result[jss::error_code] == RpcSrcCurMalformed);
+        BEAST_EXPECT(result[jss::error_message] == "Source currency is malformed.");
 
         // Test rpc::tuning::max_auto_src_cur source currencies.
         for (auto i = 0; i < (rpc::tuning::kMaxAutoSrcCur - 1); ++i)
@@ -341,7 +344,9 @@ public:
             g.signal();
         });
         BEAST_EXPECT(g.waitFor(5s));
-        BEAST_EXPECT(result.isMember(jss::error));
+        BEAST_EXPECT(result[jss::error] == "internal");
+        BEAST_EXPECT(result[jss::error_code] == RpcInternal);
+        BEAST_EXPECT(result[jss::error_message] == "Internal error.");
     }
 
     void
@@ -414,9 +419,7 @@ public:
         env.close();
         env.trust(Account("alice")["USD"](700), "bob");
 
-        STPathSet st;
-        STAmount sa;
-        std::tie(st, sa, std::ignore) = findPaths(env, "alice", "bob", Account("bob")["USD"](5));
+        auto [st, sa, da] = findPaths(env, "alice", "bob", Account("bob")["USD"](5));
         BEAST_EXPECT(st.empty());
         BEAST_EXPECT(equal(sa, Account("alice")["USD"](5)));
     }
@@ -460,9 +463,7 @@ public:
         if (domainEnabled)
             domainID = setupDomain(env, {"alice", "bob", gw});
 
-        STPathSet st;
-        STAmount sa;
-        std::tie(st, sa, std::ignore) = findPaths(
+        auto [st, sa, da] = findPaths(
             env, "alice", "bob", Account("bob")["USD"](5), std::nullopt, std::nullopt, domainID);
         BEAST_EXPECT(same(st, stpath("gateway")));
         BEAST_EXPECT(equal(sa, Account("alice")["USD"](5)));
@@ -743,9 +744,7 @@ public:
             domainID = setupDomain(env, {"alice", "bob", "carol", "dan", gw, gw2});
         }
 
-        STPathSet st;
-        STAmount sa;
-        std::tie(st, sa, std::ignore) = findPaths(
+        auto [st, sa, da] = findPaths(
             env, "alice", "bob", Account("bob")["USD"](5), std::nullopt, std::nullopt, domainID);
         BEAST_EXPECT(
             same(st, stpath("gateway"), stpath("gateway2"), stpath("dan"), stpath("carol")));
@@ -900,10 +899,7 @@ public:
         env.trust(Account("alice")["USD"](1000), "bob");
         env.trust(Account("bob")["USD"](1000), "carol");
 
-        STPathSet st;
-        STAmount sa;
-        std::tie(st, sa, std::ignore) =
-            findPaths(env, "alice", "carol", Account("carol")["USD"](5));
+        auto [st, sa, da] = findPaths(env, "alice", "carol", Account("carol")["USD"](5));
         BEAST_EXPECT(same(st, stpath("bob")));
         BEAST_EXPECT(equal(sa, Account("alice")["USD"](5)));
     }

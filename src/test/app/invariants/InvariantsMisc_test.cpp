@@ -1,9 +1,11 @@
+// cspell:words keyletfunc
 #include <test/app/invariants/InvariantsBase.h>
 #include <test/jtx/AMM.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/escrow.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/token.h>
 #include <test/jtx/trust.h>
@@ -734,19 +736,19 @@ class InvariantsMisc_test : public InvariantsBase
         };
 
         {
-            auto const mods = std::to_array<std::function<void(SLE::pointer&)>>({
-                [](SLE::pointer& sle) { sle->at(sfSequence) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfOwnerNode) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfVaultNode) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfVaultID) = UInt256(1u); },
-                [](SLE::pointer& sle) { sle->at(sfAccount) = sle->at(sfOwner); },
-                [](SLE::pointer& sle) { sle->at(sfOwner) = sle->at(sfAccount); },
-                [](SLE::pointer& sle) { sle->at(sfManagementFeeRate) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfCoverRateMinimum) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfCoverRateLiquidation) += 1; },
-                [](SLE::pointer& sle) { sle->setFlag(lsfLoanBrokerPrivate); },
-                [](SLE::pointer& sle) { sle->at(sfLedgerEntryType) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfLedgerIndex) = sle->at(sfVaultID).value(); },
+            auto const mods = std::to_array<std::function<void(SLE::Pointer&)>>({
+                [](SLE::Pointer& sle) { sle->at(sfSequence) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfOwnerNode) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfVaultNode) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfVaultID) = UInt256(1u); },
+                [](SLE::Pointer& sle) { sle->at(sfAccount) = sle->at(sfOwner); },
+                [](SLE::Pointer& sle) { sle->at(sfOwner) = sle->at(sfAccount); },
+                [](SLE::Pointer& sle) { sle->at(sfManagementFeeRate) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfCoverRateMinimum) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfCoverRateLiquidation) += 1; },
+                [](SLE::Pointer& sle) { sle->setFlag(lsfLoanBrokerPrivate); },
+                [](SLE::Pointer& sle) { sle->at(sfLedgerEntryType) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfLedgerIndex) = sle->at(sfVaultID).value(); },
             });
 
             for (auto const& mod : mods)
@@ -1078,10 +1080,10 @@ class InvariantsMisc_test : public InvariantsBase
             // Each mutation must keep the vault otherwise valid so that only the immutability check
             // fires. Shifting both dates by the same offset preserves the gap; bumping sfVaultKind
             // stays within the recognised range.
-            auto const mods = std::to_array<std::function<void(SLE::pointer&)>>({
-                [](SLE::pointer& sle) { sle->at(sfVaultKind) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfSubscriptionDate) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfRedemptionDate) += 1; },
+            auto const mods = std::to_array<std::function<void(SLE::Pointer&)>>({
+                [](SLE::Pointer& sle) { sle->at(sfVaultKind) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfSubscriptionDate) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfRedemptionDate) += 1; },
             });
 
             for (auto const& mod : mods)
@@ -1104,9 +1106,9 @@ class InvariantsMisc_test : public InvariantsBase
         }
 
         {
-            auto const mods = std::to_array<std::function<void(SLE::pointer&)>>({
-                [](SLE::pointer& sle) { sle->at(sfLedgerEntryType) += 1; },
-                [](SLE::pointer& sle) { sle->at(sfLedgerIndex) = UInt256(1u); },
+            auto const mods = std::to_array<std::function<void(SLE::Pointer&)>>({
+                [](SLE::Pointer& sle) { sle->at(sfLedgerEntryType) += 1; },
+                [](SLE::Pointer& sle) { sle->at(sfLedgerIndex) = UInt256(1u); },
             });
 
             for (auto const& mod : mods)
@@ -1328,6 +1330,51 @@ class InvariantsMisc_test : public InvariantsBase
                 [&checkID](Account const& a1, Account const& a2, Env& env) {
                     checkID = keylet::check(a1.id(), SeqProxy::rawSequence(env.seq(a1))).key;
                     env(check::create(a1, a2, XRP(1)));
+                    return true;
+                });
+
+            // An escrow's owner count scales with its Bytecode size, so
+            // sponsoring one has to move that whole weight. Counting it as a
+            // single unit leaves the sponsored counters short of the object's
+            // real weight, which is what this check exists to catch.
+            UInt256 escrowID;
+
+            doInvariantCheck(
+                {{expectMessage}},
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    auto const escrow = ac.view().peek(keylet::unchecked(escrowID));
+                    if (!escrow)
+                    {
+                        return false;
+                    }
+                    // ceil(1200 / 500) == 3 owner counts
+                    escrow->setFieldVL(sfBytecode, Blob(1200, 0x00));
+                    escrow->setAccountID(sfSponsor, a2.id());
+                    ac.view().update(escrow);
+
+                    // Move the counters by a single unit, as a sponsorship
+                    // blind to the Bytecode weight would.
+                    auto const sle1 = ac.view().peek(keylet::account(a1.id()));
+                    auto const sle2 = ac.view().peek(keylet::account(a2.id()));
+                    if (!sle1 || !sle2)
+                    {
+                        return false;
+                    }
+                    sle1->setFieldU32(sfSponsoredOwnerCount, 1);
+                    sle2->setFieldU32(sfSponsoringOwnerCount, 1);
+                    ac.view().update(sle1);
+                    ac.view().update(sle2);
+                    return true;
+                },
+                XRPAmount{},
+                STTx{ttACCOUNT_SET, [](STObject&) {}},
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                [&escrowID](Account const& a1, Account const& a2, Env& env) {
+                    using namespace std::chrono_literals;
+                    escrowID = keylet::escrow(a1.id(), SeqProxy::rawSequence(env.seq(a1))).key;
+                    env(escrow::create(a1, a2, XRP(1)),
+                        escrow::kCondition(escrow::kCb1),
+                        escrow::kCancelTime(env.now() + 100s));
                     return true;
                 });
         }

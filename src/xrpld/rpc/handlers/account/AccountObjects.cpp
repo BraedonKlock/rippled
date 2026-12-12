@@ -77,13 +77,12 @@ getAccountObjects(
     Keylet const firstNFTPage = keylet::nftokenPageMin(account);
 
     // we need to check the marker to see if it is an NFTTokenPage index.
-    if (iterateNFTPages && entryIndex.isNonZero())
+    // if it is we will try to iterate the pages up to the limit
+    // and then change over to the owner directory
+    if (iterateNFTPages && entryIndex.isNonZero() &&
+        firstNFTPage.key != (entryIndex & ~nft::kPageMask))
     {
-        // if it is we will try to iterate the pages up to the limit
-        // and then change over to the owner directory
-
-        if (firstNFTPage.key != (entryIndex & ~nft::kPageMask))
-            iterateNFTPages = false;
+        iterateNFTPages = false;
     }
 
     auto& jvObjects = (jvResult[jss::account_objects] = json::ValueType::Array);
@@ -197,7 +196,7 @@ getAccountObjects(
             if (!sleNode)
             {
                 // LCOV_EXCL_START
-                UNREACHABLE("xrpl::doAccountObjects : null SLE");
+                UNREACHABLE("xrpl::getAccountObjects : null SLE");
                 continue;
                 // LCOV_EXCL_STOP
             }
@@ -307,12 +306,6 @@ doAccountObjects(rpc::JsonContext& context)
             {.name = jss::nft_page, .type = ltNFTOKEN_PAGE},
             {.name = jss::payment_channel, .type = ltPAYCHAN},
             {.name = jss::state, .type = ltRIPPLE_STATE},
-            {.name = jss::xchain_owned_claim_id, .type = ltXCHAIN_OWNED_CLAIM_ID},
-            {
-                .name = jss::xchain_owned_create_account_claim_id,
-                .type = ltXCHAIN_OWNED_CREATE_ACCOUNT_CLAIM_ID,
-            },
-            {.name = jss::bridge, .type = ltBRIDGE},
             {.name = jss::mpt_issuance, .type = ltMPTOKEN_ISSUANCE},
             {.name = jss::mptoken, .type = ltMPTOKEN},
             {.name = jss::permissioned_domain, .type = ltPERMISSIONED_DOMAIN},

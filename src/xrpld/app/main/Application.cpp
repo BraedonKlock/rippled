@@ -70,6 +70,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/PendingSaves.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
@@ -401,7 +402,6 @@ public:
 
         // VFALCO NOTE must come before NetworkOPs to prevent a crash due
         //             to dependencies in the destructor.
-        //
         , inboundLedgers_(makeInboundLedgers(*this, stopwatch(), collectorManager_->collector()))
         , inboundTransactions_(makeInboundTransactions(
               *this,
@@ -459,7 +459,11 @@ public:
         , feeTrack_(std::make_unique<LoadFeeTrack>(logs_->journal("LoadManager")))
         , hashRouter_(std::make_unique<HashRouter>(setupHashRouter(*config_), stopwatch()))
         , validations_(ValidationParms(), stopwatch(), *this, logs_->journal("Validations"))
-        , loadManager_(makeLoadManager(*this, logs_->journal("LoadManager")))
+        , loadManager_(makeLoadManager(
+              *this,
+              logs_->journal("LoadManager"),
+              stopwatch(),
+              LoadManager::kTickInterval))
         , txQ_(std::make_unique<TxQ>(setupTxQ(*config_), logs_->journal("TxQ")))
         , sweepTimer_(getIoContext())
         , entropyTimer_(getIoContext())
@@ -802,7 +806,7 @@ public:
     Overlay&
     getOverlay() override
     {
-        XRPL_ASSERT(overlay_, "xrpl::ApplicationImp::overlay : non-null overlay");
+        XRPL_ASSERT(overlay_, "xrpl::ApplicationImp::getOverlay : non-null overlay");
         return *overlay_;  // NOLINT(bugprone-unchecked-optional-access) assert above
     }
 
@@ -1402,6 +1406,7 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         try
         {
             auto logStream = beast::LogStream{journal_.error()};
+            checkDisabledPublicRpcs(*config_, logStream);
             auto setup = setupServerHandler(*config_, logStream);
             setup.makeContexts();
             serverHandler_->setup(setup, journal_);
@@ -1430,7 +1435,6 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         }
 
         // VFALCO NOTE the state timer resets the deadlock detector.
-        //
         networkOPs_->setStateTimer();
     }
     else
@@ -1541,7 +1545,6 @@ ApplicationImp::run()
         // VFALCO NOTE This seems unnecessary. If we properly refactor the load
         //             manager then the stall detector can just always be
         //             "armed"
-        //
         getLoadManager().activateStallDetector();
     }
 
@@ -1602,7 +1605,7 @@ ApplicationImp::run()
     });
 
     publisherManifests_->save(getWalletDB(), "PublisherManifests", [this](PublicKey const& pubKey) {
-        return getValidators().trustedPublisher(pubKey);
+        return getValidators().isConfiguredPublisher(pubKey);
     });
 
     // The order of these stop calls is delicate.
@@ -1706,7 +1709,14 @@ ApplicationImp::startGenesisLedger()
     XRPL_ASSERT(
         next->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*next),
         "xrpl::ApplicationImp::startGenesisLedger : valid ledger fees");
-    next->setImmutable();
+    // Built locally. See Ledger::setImmutable(). Failed here rather than at storeLedger() below,
+    // which would name the wrong site.
+    if (!next->setImmutable())
+    {
+        // LCOV_EXCL_START
+        logicError("startGenesisLedger: genesis ledger map is invalid");
+        // LCOV_EXCL_STOP
+    }
     openLedger_.emplace(next, cachedSLEs_, logs_->journal("OpenLedger"));
     ledgerMaster_->storeLedger(next);
     ledgerMaster_->switchLCL(next);
@@ -1728,7 +1738,16 @@ ApplicationImp::getLastFullLedger()
         XRPL_ASSERT(
             ledger->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger),
             "xrpl::ApplicationImp::getLastFullLedger : valid ledger fees");
-        ledger->setImmutable();
+        // Loaded locally. See Ledger::setImmutable().
+        if (!ledger->setImmutable())
+        {
+            // LCOV_EXCL_START
+            JLOG(j.error()) << "Last full ledger " << seq << " has an invalid map; ignoring it";
+            UNREACHABLE("xrpl::ApplicationImp::getLastFullLedger : map is invalid");
+            // Must not fall through: that would mark a damaged ledger validated.
+            return {};
+            // LCOV_EXCL_STOP
+        }
 
         if (getLedgerMaster().haveLedger(seq))
             ledger->setValidated();
@@ -1803,14 +1822,21 @@ ApplicationImp::loadLedgerFromFile(std::string const& name)
 
             if (ledger.get().isMember("close_time"))
             {
-                using Tp = NetClock::time_point;
+                using Tp = NetClock::TimePoint;
                 using D = Tp::duration;
                 closeTime = Tp{D{ledger.get()["close_time"].asUInt()}};
             }
-            if (ledger.get().isMember("close_time_resolution"))
+            if (ledger.get().isMember(jss::close_time_resolution))
             {
                 using namespace std::chrono;
-                closeTimeResolution = seconds{ledger.get()["close_time_resolution"].asUInt()};
+                auto const res = seconds{ledger.get()[jss::close_time_resolution].asUInt()};
+                if (!isValidTimeResolution(res))
+                {
+                    JLOG(journal_.fatal())
+                        << "Ledger file has an invalid close_time_resolution: " << res.count();
+                    return nullptr;
+                }
+                closeTimeResolution = res;
             }
             if (ledger.get().isMember("close_time_estimated"))
             {
@@ -1879,7 +1905,16 @@ ApplicationImp::loadLedgerFromFile(std::string const& name)
         XRPL_ASSERT(
             loadLedger->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*loadLedger),
             "xrpl::ApplicationImp::loadLedgerFromFile : valid ledger fees");
-        loadLedger->setAccepted(closeTime, closeTimeResolution, !closeTimeEstimated);
+        // Built locally. See Ledger::setImmutable(). The caller handles a failure return, so this
+        // returns rather than treating it as unreachable.
+        if (!loadLedger->setAccepted(closeTime, closeTimeResolution, !closeTimeEstimated))
+        {
+            // LCOV_EXCL_START
+            JLOG(journal_.fatal()) << "Ledger from file has an invalid map";
+            UNREACHABLE("xrpl::ApplicationImp::loadLedgerFromFile : map is invalid");
+            return nullptr;
+            // LCOV_EXCL_STOP
+        }
 
         return loadLedger;
     }
@@ -1993,7 +2028,7 @@ ApplicationImp::loadOldLedger(
         }
         using namespace std::chrono_literals;
         using namespace date;
-        static constexpr NetClock::time_point kLedgerWarnTimePoint{
+        static constexpr NetClock::TimePoint kLedgerWarnTimePoint{
             sys_days{January / 1 / 2018} - sys_days{January / 1 / 2000}};
         if (loadLedger->header().closeTime < kLedgerWarnTimePoint)
         {

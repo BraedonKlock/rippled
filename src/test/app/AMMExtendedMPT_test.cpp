@@ -1206,10 +1206,6 @@ private:
 
         AMM const ammAlice(env, alice_, btc(1'000), XRP(1'050));
 
-        // Authorize AMM.
-        // BTC.authorize({.account = ammAlice.ammAccount()});
-        // env.close();
-
         // Now bob creates his offer again, which crosses with alice's AMM.
         env(offer(bob_, XRP(50), btc(50)));
         env.close();
@@ -1673,7 +1669,6 @@ private:
         // Computing the incoming xrp to the XRP/BTC offer will require two
         // recursive calls to the ETH/XRP offer. The second call will return
         // tecPATH_DRY, but the entire path should not be marked as dry.
-        // This is the second error case to test (when flowV1 is used).
         env(offer(bob_, eth(50'000), XRP(50)));
         AMM const ammBob(env, bob_, ammxrpPool, btc(150'000));
 
@@ -1923,7 +1918,7 @@ private:
             env(pay(gw_, carol_, gbp(1'000'000)));
             env.close();
 
-            // This is multiplath, which generates limited # of offers
+            // This is multipath, which generates limited # of offers
             AMM const ammBobBtcEth(env, bob_, btc(50'000'000), eth(50'000'000));
             env(offer(bob_, btc(60'000'000), gbp(50'000'000)));
             env(offer(carol_, btc(1'000'000'000), gbp(1'000'000)));
@@ -2336,13 +2331,15 @@ private:
             // on 24e12GBP
             // 1,200e12 - 24e12*1.25 =~ 1,170e12GBP
             env.require(Balance(alice_, gbp(1'170'000'000'000'000)));
-            // 24e12GBP is swapped in for 28.125e12BTC
+            // 24e12GBP is swapped in for 28.125e12BTC, less one unit: the
+            // limit quality 120/90 is rounded to nearest, so a trade at
+            // exactly 4/3 is just over the limit
             BEAST_EXPECT(amm.expectBalances(
-                gbp(1'024'000'000'000'000), btc(1'171'875'000'000'000), amm.tokens()));
+                gbp(1'024'000'000'000'000), btc(1'171'875'000'000'001), amm.tokens()));
 
             // 25% on 22.5e12BTC is paid in tr fee
             // 22.5*1.25 = 28.125e12BTC
-            env.require(Balance(carol_, btc(1'222'500'000'000'000)));
+            env.require(Balance(carol_, btc(1'222'499'999'999'999)));
         }
         {
             // Payment via offer and AMM with limit quality, deliver less
@@ -2467,10 +2464,6 @@ private:
             // 1,400e12 - 56.3368e12*1.25 = 1400e12 - 70.4210e12 =
             // 1329.5789e12GBP
             env.require(Balance(alice_, gbp(1'329'578'947'368'420)));
-            /**
-             * / 25% on 56.3368e12ETH is paid in tr fee 56.3368e12*1.25
-             * = 70.4210e12ETH
-             */
             // 56.3368e12GBP is swapped in for 53.3322e12ETH
             BEAST_EXPECT(amm.expectBalances(
                 gbp(1'056'336'842'105'264), eth(946'667'729'591'836), amm.tokens()));

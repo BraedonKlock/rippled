@@ -31,6 +31,8 @@
 #include <xrpl/protocol/detail/transactions.macro>
 
 #undef TRANSACTION
+#undef TRANSACTION_INCLUDE
+
 #pragma pop_macro("TRANSACTION")
 
 // DO NOT INCLUDE TRANSACTOR HEADER FILES HERE.
@@ -95,14 +97,7 @@ withTxnType(Rules const& rules, TxType txnType, F&& f)
 
 // Templates so preflight does the right thing with T::kConsequencesFactory.
 //
-// This could be done more easily using if constexpr, but Visual Studio
-// 2017 doesn't handle if constexpr correctly.  So once we're no longer
-// building with Visual Studio 2017 we can consider replacing the four
-// templates with a single template function that uses if constexpr.
-//
 // For ConsequencesFactoryType::Normal
-//
-
 template <class T>
     requires(T::kConsequencesFactory == Transactor::ConsequencesFactoryType::Normal)
 TxConsequences
@@ -246,7 +241,7 @@ invokeCalculateBaseFee(ReadView const& view, STTx const& tx)
     catch (UnknownTxnType const&)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::invoke_calculateBaseFee : unknown transaction type");
+        UNREACHABLE("xrpl::invokeCalculateBaseFee : unknown transaction type");
         return std::unexpected(temUNKNOWN);
         // LCOV_EXCL_STOP
     }
