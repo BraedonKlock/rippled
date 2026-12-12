@@ -19,10 +19,6 @@
 
 namespace xrpl {
 
-/**
- * See the README.md for an overview of the SignerListSet transaction that
- * this class implements.
- */
 class SignerListSet : public Transactor
 {
 private:
@@ -51,7 +47,7 @@ public:
     preCompute() override;
 
     void
-    visitInvariantEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after) override;
+    visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) override;
 
     [[nodiscard]] bool
     finalizeInvariants(
@@ -87,7 +83,7 @@ private:
     destroySignerList();
 
     void
-    writeSignersToSLE(SLE::pointer const& ledgerEntry, std::uint32_t flags) const;
+    writeSignersToSLE(SLE::Pointer const& ledgerEntry, std::uint32_t flags) const;
 };
 
 }  // namespace xrpl

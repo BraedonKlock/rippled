@@ -32,10 +32,18 @@ Cluster::member(PublicKey const& identity) const
 {
     std::scoped_lock const lock(mutex_);
 
-    auto iter = nodes_.find(identity);
+    auto const iter = nodes_.find(identity);
     if (iter == nodes_.end())
         return std::nullopt;
     return iter->name();
+}
+
+bool
+Cluster::isMember(PublicKey const& identity) const
+{
+    std::scoped_lock const lock(mutex_);
+
+    return nodes_.contains(identity);
 }
 
 std::size_t
@@ -51,7 +59,7 @@ Cluster::update(
     PublicKey const& identity,
     std::string name,
     std::uint32_t loadFee,
-    NetClock::time_point reportTime)
+    NetClock::TimePoint reportTime)
 {
     std::scoped_lock const lock(mutex_);
 

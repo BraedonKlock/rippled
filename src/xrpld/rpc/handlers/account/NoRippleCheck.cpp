@@ -1,9 +1,13 @@
+#include <xrpld/rpc/handlers/account/NoRippleCheck.h>
+
 #include <xrpld/app/main/Application.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/detail/RPCHelpers.h>
 #include <xrpld/rpc/detail/RPCLedgerHelpers.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
@@ -19,8 +23,16 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/LoadFeeTrack.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <format>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace xrpl {
 
@@ -32,45 +44,156 @@ fillTransaction(
     std::uint32_t& sequence,
     ReadView const& ledger)
 {
-    txArray["Sequence"] = json::UInt(sequence++);
-    txArray["Account"] = toBase58(accountID);
+    txArray[jss::Sequence] = json::UInt(sequence++);
+    txArray[jss::Account] = toBase58(accountID);
     auto& fees = ledger.fees();
     // Convert the reference transaction cost in fee units to drops
     // scaled to represent the current fee load.
-    txArray["Fee"] = scaleFeeLoad(fees.base, context.app.getFeeTrack(), fees, false).jsonClipped();
+    txArray[jss::Fee] =
+        scaleFeeLoad(fees.base, context.app.getFeeTrack(), fees, false).jsonClipped();
 }
 
-// {
-//   account: <account>
-//   ledger_hash : <ledger>
-//   ledger_index : <ledger_index>
-//   limit: integer                 // optional, number of problems
-//   role: gateway|user             // account role to assume
-//   transactions: true             // optional, recommend transactions
-// }
+namespace detail {
+
+TrustLineRippling
+checkTrustLineRippling(
+    ReadView const& ledger,
+    AccountID const& accountID,
+    bool roleGateway,
+    UInt256 const& startAfter,
+    std::uint64_t startHint,
+    std::uint32_t limit,
+    std::size_t maxEntries,
+    std::function<
+        void(std::string const& message, STAmount const& limitAmount, bool noRipple)> const&
+        onProblem)
+{
+    XRPL_ASSERT(
+        limit > 0 && maxEntries > 0,
+        "xrpl::detail::checkTrustLineRippling : nonzero limit and maxEntries");
+    XRPL_ASSERT(onProblem != nullptr, "xrpl::detail::checkTrustLineRippling : onProblem is set");
+
+    // Callers never pass zero (see above). Should one, treat it as one, so the walk still inspects
+    // an entry before stopping and has an entry to resume after.
+    limit = std::max(limit, std::uint32_t{1});
+    maxEntries = std::max(maxEntries, 1uz);
+
+    auto entries = std::size_t{};
+    auto found = std::uint32_t{};
+    auto last = std::shared_ptr<SLE const>{};
+    auto more = false;
+
+    // The callback returns `true` only for the entry after the walk is done,
+    // which, with a `limit` of one, stops forEachItemAfter there. That entry
+    // shows that more remain, and is not examined.
+    forEachItemAfter(ledger, accountID, startAfter, startHint, 1, [&](SLE::ConstRef ownedItem) {
+        if (found == limit || entries == maxEntries)
+        {
+            more = true;
+            return true;
+        }
+
+        if (!ownedItem)
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::detail::checkTrustLineRippling : null SLE");
+            return false;
+            // LCOV_EXCL_STOP
+        }
+
+        ++entries;
+        last = ownedItem;
+
+        if (ownedItem->getType() != ltRIPPLE_STATE)
+            return false;
+
+        bool const low = accountID == ownedItem->getFieldAmount(sfLowLimit).getIssuer();
+        bool const noRipple = ownedItem->isFlag(low ? lsfLowNoRipple : lsfHighNoRipple);
+
+        std::string_view action;
+        if (noRipple && roleGateway)
+        {
+            action = "clear";
+        }
+        else if (!roleGateway && !noRipple)
+        {
+            action = "probably set";
+        }
+        else
+        {
+            return false;
+        }
+
+        STAmount const peerLimit{ownedItem->getFieldAmount(low ? sfHighLimit : sfLowLimit)};
+        AccountID const& peer{peerLimit.getIssuer()};
+        STAmount limitAmount{ownedItem->getFieldAmount(low ? sfLowLimit : sfHighLimit)};
+        limitAmount.get<Issue>().account = peer;
+        ++found;
+
+        onProblem(
+            std::format(
+                "You should {} the no ripple flag on your {} line to {}",
+                action,
+                to_string(peerLimit.get<Issue>().currency),
+                to_string(peer)),
+            limitAmount,
+            noRipple);
+        return false;
+    });
+
+    if (!more)
+        return {.next = std::nullopt, .entries = entries};
+    return {
+        .next = std::pair{last->key(), rpc::getOwnerDirPage(ledger, last, accountID)},
+        .entries = entries,
+    };
+}
+
+}  // namespace detail
+
+/**
+ * Handle `noripple_check`: report the account's trust lines whose no ripple flag does not suit its
+ * role, a page at a time.
+ *
+ * Request fields: `account`; `ledger_hash` or `ledger_index`; `limit` (optional, the most problems
+ * per page); `marker` (optional, resumes a previous page); `role` (`gateway` or `user`);
+ * `transactions` (optional, also suggest the transactions that fix each problem).
+ *
+ * @param context The request's context.
+ * @return The problems found, with a `marker` if entries remain, or an error.
+ */
 json::Value
 doNoRippleCheck(rpc::JsonContext& context)
 {
     auto const& params(context.params);
     if (!params.isMember(jss::account))
-        return rpc::missingFieldError("account");
-
-    if (!params.isMember("role"))
-        return rpc::missingFieldError("role");
+        return rpc::missingFieldError(jss::account);
 
     if (!params[jss::account].isString())
         return rpc::invalidFieldError(jss::account);
 
+    auto id = parseBase58<AccountID>(params[jss::account].asString());
+    if (!id)
+    {
+        return rpcError(RpcActMalformed);
+    }
+    auto const accountID{id.value()};
+
+    if (!params.isMember(jss::role))
+        return rpc::missingFieldError(jss::role);
+
     bool roleGateway = false;
     {
-        std::string const role = params["role"].asString();
-        if (role == "gateway")
+        if (!params[jss::role].isString())
+            return rpc::expectedFieldError(jss::role, "string");
+        std::string const role = params[jss::role].asString();
+        if (role == jss::gateway)
         {
             roleGateway = true;
         }
-        else if (role != "user")
+        else if (role != jss::user)
         {
-            return rpc::invalidFieldError("role");
+            return rpc::invalidFieldError(jss::role);
         }
     }
 
@@ -78,110 +201,104 @@ doNoRippleCheck(rpc::JsonContext& context)
     if (auto err = readLimitField(limit, rpc::tuning::kNoRippleCheck, context))
         return *err;
 
-    bool transactions = false;
-    if (params.isMember(jss::transactions))
-        transactions = params["transactions"].asBool();
+    std::optional<std::pair<UInt256, std::uint64_t>> marker;
+    if (params.isMember(jss::marker))
+    {
+        if (!params[jss::marker].isString())
+            return rpc::expectedFieldError(jss::marker, "string");
+        marker = rpc::parseAccountMarker(params[jss::marker].asString());
+        if (!marker)
+            return rpc::invalidFieldError(jss::marker);
+    }
 
-    // The document[https://xrpl.org/noripple_check.html#noripple_check] states
-    // that transactions params is a boolean value, however, assigning any
-    // string value works. Do not allow this. This check is for api Version 2
-    // onwards only
+    // API v1 silently accepts any string as `transactions`; v2+ enforces bool.
     if (context.apiVersion > 1u && params.isMember(jss::transactions) &&
         !params[jss::transactions].isBool())
     {
         return rpc::invalidFieldError(jss::transactions);
     }
 
+    bool transactions = false;
+    if (params.isMember(jss::transactions))
+        transactions = params[jss::transactions].asBool();
+
     std::shared_ptr<ReadView const> ledger;
     auto result = rpc::lookupLedger(ledger, context);
     if (!ledger)
         return result;
 
-    json::Value dummy;  // NOLINT(misc-const-correctness)
-    json::Value& jvTransactions =
-        transactions ? (result[jss::transactions] = json::ValueType::Array) : dummy;
-
-    auto id = parseBase58<AccountID>(params[jss::account].asString());
-    if (!id)
-    {
-        rpc::injectError(RpcActMalformed, result);
-        return result;
-    }
-    auto const accountID{id.value()};
     auto const sle = ledger->read(keylet::account(accountID));
     if (!sle)
         return rpcError(RpcActNotFound);
 
+    if (marker && !rpc::isOnOwnerDirPage(*ledger, accountID, marker->first, marker->second))
+        return rpcError(RpcInvalidParams);
+
     std::uint32_t seq = sle->getFieldU32(sfSequence);
 
-    json::Value& problems = (result["problems"] = json::ValueType::Array);
+    json::Value& problems = (result[jss::problems] = json::ValueType::Array);
 
-    bool const bDefaultRipple = sle->isFlag(lsfDefaultRipple);
+    bool const defaultRipple = sle->isFlag(lsfDefaultRipple);
 
-    if (bDefaultRipple && !roleGateway)
+    json::Value jvTransactions = json::ValueType::Array;
+
+    // The account-level problem is reported on the first page only.
+    if (!marker)
     {
-        problems.append(
-            "You appear to have set your default ripple flag even though you "
-            "are not a gateway. This is not recommended unless you are "
-            "experimenting");
-    }
-    else if (roleGateway && !bDefaultRipple)
-    {
-        problems.append("You should immediately set your default ripple flag");
-        if (transactions)
+        if (defaultRipple && !roleGateway)
         {
-            json::Value& tx = jvTransactions.append(json::ValueType::Object);
-            tx["TransactionType"] = jss::AccountSet;
-            tx["SetFlag"] = 8;
-            fillTransaction(context, tx, accountID, seq, *ledger);
+            problems.append(
+                "You appear to have set your default ripple flag even though you "
+                "are not a gateway. This is not recommended unless you are "
+                "experimenting");
         }
-    }
-
-    forEachItemAfter(*ledger, accountID, uint256(), 0, limit, [&](SLE::const_ref ownedItem) {
-        if (ownedItem->getType() == ltRIPPLE_STATE)
+        else if (roleGateway && !defaultRipple)
         {
-            bool const bLow = accountID == ownedItem->getFieldAmount(sfLowLimit).getIssuer();
-
-            bool const bNoRipple = ownedItem->isFlag(bLow ? lsfLowNoRipple : lsfHighNoRipple);
-
-            std::string problem;
-            bool needFix = false;
-            if (bNoRipple && roleGateway)
+            problems.append("You should immediately set your default ripple flag");
+            if (transactions)
             {
-                problem = "You should clear the no ripple flag on your ";
-                needFix = true;
-            }
-            else if (!roleGateway && !bNoRipple)
-            {
-                problem = "You should probably set the no ripple flag on your ";
-                needFix = true;
-            }
-            if (needFix)
-            {
-                AccountID const peer =
-                    ownedItem->getFieldAmount(bLow ? sfHighLimit : sfLowLimit).getIssuer();
-                STAmount const peerLimit =
-                    ownedItem->getFieldAmount(bLow ? sfHighLimit : sfLowLimit);
-                problem += to_string(peerLimit.get<Issue>().currency);
-                problem += " line to ";
-                problem += to_string(peerLimit.getIssuer());
-                problems.append(problem);
-
-                STAmount limitAmount(ownedItem->getFieldAmount(bLow ? sfLowLimit : sfHighLimit));
-                limitAmount.get<Issue>().account = peer;
-
                 json::Value& tx = jvTransactions.append(json::ValueType::Object);
-                tx["TransactionType"] = jss::TrustSet;
-                tx["LimitAmount"] = limitAmount.getJson(JsonOptions::Values::None);
-                tx["Flags"] = bNoRipple ? tfClearNoRipple : tfSetNoRipple;
+                tx[jss::TransactionType] = jss::AccountSet;
+                tx[jss::SetFlag] = 8;
                 fillTransaction(context, tx, accountID, seq, *ledger);
-
-                return true;
             }
         }
-        return false;
-    });
+    }
 
+    auto const onProblem =
+        [&](std::string const& message, STAmount const& limitAmount, bool noRipple) {
+            problems.append(message);
+            if (!transactions)
+                return;
+
+            json::Value& tx = jvTransactions.append(json::ValueType::Object);
+            tx[jss::TransactionType] = jss::TrustSet;
+            tx[jss::LimitAmount] = limitAmount.getJson(JsonOptions::Values::None);
+            tx[jss::Flags] = noRipple ? tfClearNoRipple : tfSetNoRipple;
+            fillTransaction(context, tx, accountID, seq, *ledger);
+        };
+
+    auto const [startAfter, page] = marker.value_or(std::pair{UInt256{}, std::uint64_t{}});
+    auto const walked = detail::checkTrustLineRippling(
+        *ledger,
+        accountID,
+        roleGateway,
+        startAfter,
+        page,
+        limit,
+        rpc::tuning::kNoRippleCheckMaxEntries,
+        onProblem);
+
+    if (walked.next)
+    {
+        result[jss::limit] = limit;
+        result[jss::marker] = rpc::formatAccountMarker(walked.next->first, walked.next->second);
+    }
+
+    if (transactions)
+        result[jss::transactions] = std::move(jvTransactions);
+
+    context.loadType = rpc::ownerDirWalkCharge(walked.entries);
     return result;
 }
 

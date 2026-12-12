@@ -11,10 +11,10 @@ namespace xrpl {
 
 namespace detail {
 
-using seed_pair = std::pair<std::uint64_t, std::uint64_t>;
+using SeedPair = std::pair<std::uint64_t, std::uint64_t>;
 
 template <bool = true>
-seed_pair
+SeedPair
 makeSeedPair() noexcept
 {
     struct StateT
@@ -27,8 +27,6 @@ makeSeedPair() noexcept
         StateT() : gen(rng())
         {
         }
-        // state_t(state_t const&) = delete;
-        // state_t& operator=(state_t const&) = delete;
     };
     static StateT kState;
     std::scoped_lock const lock(kState.mutex);
@@ -71,20 +69,20 @@ template <class HashAlgorithm = beast::Xxhasher>
 class HardenedHash
 {
 private:
-    detail::seed_pair seeds_{detail::makeSeedPair<>()};
+    detail::SeedPair seeds_{detail::makeSeedPair<>()};
 
 public:
-    using result_type = HashAlgorithm::result_type;
+    using ResultType = HashAlgorithm::ResultType;
 
     HardenedHash() = default;
 
     template <class T>
-    result_type
+    ResultType
     operator()(T const& t) const noexcept
     {
         HashAlgorithm h(seeds_.first, seeds_.second);
         hash_append(h, t);
-        return static_cast<result_type>(h);
+        return static_cast<ResultType>(h);
     }
 };
 

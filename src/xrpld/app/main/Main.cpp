@@ -1,3 +1,4 @@
+// cspell:words ledgerfile
 #include <xrpld/app/main/Application.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/core/TimeKeeper.h>
@@ -6,6 +7,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/SlabAllocator.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/core/CurrentThreadName.h>
 #include <xrpl/beast/net/IPEndpoint.h>
@@ -21,7 +23,6 @@
 
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <boost/process/v1/args.hpp>
 #include <boost/process/v1/child.hpp>  // IWYU pragma: keep
 #include <boost/process/v1/exe.hpp>
@@ -211,7 +212,7 @@ public:
         boost::split(v, patterns, boost::algorithm::is_any_of(","));
         selectors_.reserve(v.size());
         std::ranges::for_each(v, [this](std::string s) {
-            boost::trim(s);
+            s = trimWhitespace(s);
             if (selectors_.empty() || !s.empty())
                 selectors_.emplace_back(beast::unit_test::Selector::ModeT::Automatch, s);
         });
@@ -270,7 +271,7 @@ runUnitTests(
     bool ipv6,
     std::size_t numJobs,
     int argc,
-    char** argv)
+    char* const* argv)
 {
     using namespace beast::unit_test;
     using namespace xrpl::test;
@@ -351,7 +352,7 @@ runUnitTests(
 //------------------------------------------------------------------------------
 
 int
-run(int argc, char** argv)
+run(int argc, char* const* argv)
 {
     using namespace std;
 
@@ -370,7 +371,6 @@ run(int argc, char** argv)
     }
 
     // Set up option parsing.
-    //
     po::options_description gen("General Options");
     gen.add_options()("conf", po::value<std::string>(), "Specify the configuration file.")(
         "debug", "Enable normally suppressed debug logging")("help,h", "Display this message.")(
@@ -531,7 +531,6 @@ run(int argc, char** argv)
 #else
     // Run the unit tests if requested.
     // The unit tests will exit the application with an appropriate return code.
-    //
     if (vm.contains("unittest"))
     {
         std::string argument;
@@ -572,11 +571,19 @@ run(int argc, char** argv)
 
     auto config = std::make_unique<Config>();
 
-    auto configFile = vm.contains("conf") ? vm["conf"].as<std::string>() : std::string();
+    auto const configFile = vm.contains("conf") ? vm["conf"].as<std::string>() : std::string();
 
-    // config file, quiet flag.
-    config->setup(
-        configFile, vm.contains("quiet"), vm.contains("silent"), vm.contains("standalone"));
+    // Reading the config file throws for a value the server rejects.
+    try
+    {
+        config->setup(
+            configFile, vm.contains("quiet"), vm.contains("silent"), vm.contains("standalone"));
+    }
+    catch (std::exception const& e)
+    {
+        std::cerr << "xrpld: startup failed: " << e.what() << std::endl;
+        return 1;
+    }
 
     if (vm.contains("vacuum"))
     {
@@ -588,7 +595,7 @@ run(int argc, char** argv)
 
         try
         {
-            auto setup = setupDatabaseCon(*config);
+            auto const setup = setupDatabaseCon(*config);
             if (!doVacuumDB(setup, config->journal()))
                 return -1;
         }
@@ -605,7 +612,7 @@ run(int argc, char** argv)
     {
         try
         {
-            auto const r = [&vm]() -> std::vector<std::uint32_t> {
+            auto const r = [&vm] -> std::vector<std::uint32_t> {
                 std::vector<std::string> strVec;
                 boost::split(
                     strVec,
@@ -614,7 +621,7 @@ run(int argc, char** argv)
                 std::vector<std::uint32_t> result;
                 for (auto& s : strVec)
                 {
-                    boost::trim(s);
+                    s = trimWhitespace(s);
                     if (!s.empty())
                         result.push_back(std::stoi(s));
                 }
@@ -649,8 +656,7 @@ run(int argc, char** argv)
         config->startUp = StartUpType::Fresh;
     }
 
-    if (vm.contains("import"))
-        config->doImport = true;
+    config->doImport = vm.contains("import");
 
     if (vm.contains("ledger"))
     {
@@ -660,8 +666,8 @@ run(int argc, char** argv)
             config->startUp = StartUpType::Replay;
             if (vm.contains("trap_tx_hash"))
             {
-                uint256 tmp = {};
-                auto hash = vm["trap_tx_hash"].as<std::string>();
+                UInt256 tmp = {};
+                auto const hash = vm["trap_tx_hash"].as<std::string>();
                 if (tmp.parseHex(hash))
                 {
                     config->trapTxHash = tmp;
@@ -804,11 +810,22 @@ run(int argc, char** argv)
         if (vm.contains("debug"))
             setDebugLogSink(logs->makeSink("Debug", beast::Severity::Trace));
 
-        auto app =
-            makeApplication(std::move(config), std::move(logs), std::make_unique<TimeKeeper>());
+        // Building the application and setting it up both throw for a
+        // config section they reject, and for a store they cannot open.
+        std::unique_ptr<Application> app;
+        try
+        {
+            app =
+                makeApplication(std::move(config), std::move(logs), std::make_unique<TimeKeeper>());
 
-        if (!app->setup(vm))
-            return -1;
+            if (!app->setup(vm))
+                return -1;
+        }
+        catch (std::exception const& e)
+        {
+            std::cerr << "xrpld: startup failed: " << e.what() << std::endl;
+            return 1;
+        }
 
         // With our configuration parsed, ensure we have
         // enough file descriptors available:
@@ -834,7 +851,7 @@ run(int argc, char** argv)
 }  // namespace xrpl
 
 int
-main(int argc, char** argv)
+main(int argc, char** argv)  // NOLINT(misc-const-correctness) standard main signature
 {
 #if BOOST_OS_WINDOWS
     {

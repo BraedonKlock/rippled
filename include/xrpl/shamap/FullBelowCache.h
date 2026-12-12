@@ -29,8 +29,8 @@ private:
 public:
     static constexpr auto kDefaultCacheTargetSize = 0;
 
-    using key_type = uint256;
-    using clock_type = CacheType::clock_type;
+    using KeyType = UInt256;
+    using ClockType = CacheType::ClockType;
 
     /**
      * Construct the cache.
@@ -38,13 +38,13 @@ public:
      * @param name A label for diagnostics and stats reporting.
      * @param collector The collector to use for reporting stats.
      * @param targetSize The cache target size.
-     * @param targetExpirationSeconds The expiration time for items.
+     * @param expiration The expiration time for items.
      */
     BasicFullBelowCache(
         std::string const& name,
-        clock_type& clock,
+        ClockType& clock,
         beast::Journal j,
-        beast::insight::Collector::ptr const& collector = beast::insight::NullCollector::make(),
+        beast::insight::Collector::Ptr const& collector = beast::insight::NullCollector::make(),
         std::size_t targetSize = kDefaultCacheTargetSize,
         std::chrono::seconds expiration = std::chrono::minutes{2})
         : cache_(name, targetSize, expiration, clock, j, collector), gen_(1)
@@ -54,7 +54,7 @@ public:
     /**
      * Return the clock associated with the cache.
      */
-    clock_type&
+    ClockType&
     clock()
     {
         return cache_.clock();
@@ -90,7 +90,7 @@ public:
      * @return `true` If the key exists.
      */
     bool
-    touchIfExists(key_type const& key)
+    touchIfExists(KeyType const& key)
     {
         return cache_.touchIfExists(key);
     }
@@ -104,7 +104,7 @@ public:
      * @param key The key to insert.
      */
     void
-    insert(key_type const& key)
+    insert(KeyType const& key)
     {
         cache_.insert(key);
     }

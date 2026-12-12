@@ -27,6 +27,8 @@
 #include <test/jtx/utility.h>
 #include <test/jtx/vault.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 
@@ -34,6 +36,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
@@ -43,17 +46,18 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STParsedJSON.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
@@ -68,10 +72,10 @@
 #include <xrpl/tx/transactors/payment/Payment.h>
 #include <xrpl/tx/transactors/system/Batch.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -120,15 +124,6 @@ class Batch_test : public beast::unit_test::Suite
     }
 
     void
-    validateInnerTxn(jtx::Env& env, std::string const& batchID, TestLedgerData const& ledgerResult)
-    {
-        json::Value const jrr = env.rpc("tx", ledgerResult.txHash)[jss::result];
-        BEAST_EXPECT(jrr[sfTransactionType.jsonName] == ledgerResult.txType);
-        BEAST_EXPECT(jrr[jss::meta][sfTransactionResult.jsonName] == ledgerResult.result);
-        BEAST_EXPECT(jrr[jss::meta][sfParentBatchID.jsonName] == batchID);
-    }
-
-    void
     validateClosedLedger(jtx::Env& env, std::vector<TestLedgerData> const& ledgerResults)
     {
         auto const jrr = getLastLedger(env);
@@ -143,7 +138,14 @@ class Batch_test : public beast::unit_test::Suite
             BEAST_EXPECT(txn[sfTransactionType.jsonName] == ledgerResult.txType);
             BEAST_EXPECT(meta[sfTransactionResult.jsonName] == ledgerResult.result);
             if (ledgerResult.batchID)
-                validateInnerTxn(env, *ledgerResult.batchID, ledgerResult);
+            {
+                jtx::batch::validateInnerTxn(
+                    env,
+                    *ledgerResult.batchID,
+                    ledgerResult.txHash,
+                    ledgerResult.txType,
+                    ledgerResult.result);
+            }
         }
     }
 
@@ -151,7 +153,7 @@ class Batch_test : public beast::unit_test::Suite
     std::pair<std::vector<std::string>, std::string>
     submitBatch(jtx::Env& env, TER const& result, Args&&... args)
     {
-        auto batchTxn = env.jt(std::forward<Args>(args)...);
+        auto const batchTxn = env.jt(std::forward<Args>(args)...);
         env(batchTxn, jtx::Ter(result));
 
         auto const ids = batchTxn.stx->getBatchTransactionIDs();
@@ -163,10 +165,10 @@ class Batch_test : public beast::unit_test::Suite
         return std::make_pair(txIDs, strHex(batchID));
     }
 
-    static uint256
+    static UInt256
     getCheckIndex(AccountID const& account, std::uint32_t uSequence)
     {
-        return keylet::check(account, uSequence).key;
+        return keylet::check(account, SeqProxy::rawSequence(uSequence)).key;
     }
 
     static std::unique_ptr<Config>
@@ -195,7 +197,7 @@ class Batch_test : public beast::unit_test::Suite
         using namespace jtx;
 
         auto const& view = *env.current();
-        auto metrics = env.app().getTxQ().getMetrics(view);
+        auto const metrics = env.app().getTxQ().getMetrics(view);
         return toDrops(metrics.openLedgerFeeLevel, batchFee) + 1;
     }
 
@@ -336,7 +338,7 @@ class Batch_test : public beast::unit_test::Suite
         {
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const seq = env.seq(alice);
-            auto jt = env.jtnofill(
+            auto const jt = env.jtnofill(
                 batch::outer(alice, env.seq(alice), batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(10)), seq + 1),
                 batch::Inner(pay(alice, bob, XRP(10)), seq + 1));
@@ -364,7 +366,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const seq = env.seq(alice);
             auto tx1 = batch::Inner(pay(alice, bob, XRP(10)), seq + 1);
             tx1[jss::Flags] = 0;
-            auto jt = env.jtnofill(
+            auto const jt = env.jtnofill(
                 batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 tx1,
                 batch::Inner(pay(alice, bob, XRP(10)), seq + 2));
@@ -377,7 +379,7 @@ class Batch_test : public beast::unit_test::Suite
         {
             auto const seq = env.seq(alice);
             auto const batchFee = batch::calcBatchFee(env, 0, 2);
-            auto jt = env.jt(pay(alice, bob, XRP(1)));
+            auto const jt = env.jt(pay(alice, bob, XRP(1)));
             env(batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 batch::Inner(jt.jv, seq + 1),
                 batch::Inner(pay(alice, bob, XRP(1)), seq + 2),
@@ -410,7 +412,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 0, 2);
             auto tx1 = batch::Inner(pay(alice, bob, XRP(1)), seq + 1);
             tx1[jss::SigningPubKey] = strHex(alice.pk());
-            auto jt = env.jtnofill(
+            auto const jt = env.jtnofill(
                 batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 tx1,
                 batch::Inner(pay(alice, bob, XRP(1)), seq + 2));
@@ -433,7 +435,7 @@ class Batch_test : public beast::unit_test::Suite
 
         // temINVALID_INNER_BATCH: tfInnerBatchTxn set but no parentBatchId.
         {
-            auto jtx = env.jt(pay(alice, bob, XRP(1)), Txflags(tfInnerBatchTxn));
+            auto const jtx = env.jt(pay(alice, bob, XRP(1)), Txflags(tfInnerBatchTxn));
             PreflightContext const pfCtx(
                 env.app(), *jtx.stx, env.current()->rules(), TapNone, env.journal);
             auto const pf = Transactor::invokePreflight<Payment>(pfCtx);
@@ -445,7 +447,7 @@ class Batch_test : public beast::unit_test::Suite
             Env disabledEnv{*this, features - featureBatchV1_1};
             disabledEnv.fund(XRP(10000), alice, bob);
             disabledEnv.close();
-            auto jtx = disabledEnv.jt(pay(alice, bob, XRP(1)), Txflags(tfInnerBatchTxn));
+            auto const jtx = disabledEnv.jt(pay(alice, bob, XRP(1)), Txflags(tfInnerBatchTxn));
             PreflightContext const pfCtx(
                 disabledEnv.app(),
                 *jtx.stx,
@@ -459,9 +461,9 @@ class Batch_test : public beast::unit_test::Suite
         // temINVALID_INNER_BATCH: parentBatchId set but tfInnerBatchTxn not
         // set.
         {
-            auto jtx = env.jt(pay(alice, bob, XRP(1)));
+            auto const jtx = env.jt(pay(alice, bob, XRP(1)));
             PreflightContext const pfCtx(
-                env.app(), *jtx.stx, uint256{1}, env.current()->rules(), TapBatch, env.journal);
+                env.app(), *jtx.stx, UInt256{1}, env.current()->rules(), TapBatch, env.journal);
             auto const pf = Transactor::invokePreflight<Payment>(pfCtx);
             BEAST_EXPECT(pf == temINVALID_INNER_BATCH);
         }
@@ -648,7 +650,7 @@ class Batch_test : public beast::unit_test::Suite
             serializeBatch(
                 msg,
                 jt.stx->getAccountID(sfAccount),
-                jt.stx->getSeqValue(),
+                jt.stx->getSeqProxy().value(),
                 tfAllOrNothing,
                 jt.stx->getBatchTransactionIDs());
             finishMultiSigningData(bob.id(), msg);
@@ -941,7 +943,7 @@ class Batch_test : public beast::unit_test::Suite
         // outer STTx builds and validates each inner at construction, so
         // building the batch (as signing does) throws. Returns true if the
         // build fails.
-        auto batchCtorFails = [&](json::StaticString const& field) -> bool {
+        auto const batchCtorFails = [&](json::StaticString const& field) -> bool {
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const seq = env.seq(alice);
             auto tx1 = batch::Inner(pay(alice, bob, XRP(10)), seq + 1);
@@ -1039,6 +1041,12 @@ class Batch_test : public beast::unit_test::Suite
         env(noop(bob), Ter(tesSUCCESS));
         env.close();
 
+        // With fixCleanup3_5_0, preclaim rejects a past inner Sequence, so the
+        // batch does not go into the ledger and Alice pays no fee.
+        bool const rejectPastSeq = features[fixCleanup3_5_0];
+        TER const pastSeqResult = rejectPastSeq ? TER{tefPAST_SEQ} : TER{tesSUCCESS};
+        XRPAmount const pastSeqFee = rejectPastSeq ? XRPAmount{0} : batch::calcBatchFee(env, 1, 2);
+
         // Invalid: Alice Sequence is a past sequence
         {
             auto const preAliceSeq = env.seq(alice);
@@ -1051,21 +1059,25 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                pastSeqResult,
                 batch::outer(alice, preAliceSeq, batchFee, tfAllOrNothing),
-                batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq - 10),
+                batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq - 1),
                 batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
                 batch::Sig(bob));
 
             env.close();
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                };
+                std::vector<TestLedgerData> testCases;
+                if (!rejectPastSeq)
+                {
+                    testCases.push_back({
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    });
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -1076,9 +1088,9 @@ class Batch_test : public beast::unit_test::Suite
                 validateClosedLedger(env, testCases);
             }
 
-            // Alice pays fee & Bob should not be affected.
-            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
-            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+            // Bob should not be affected.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.seq(bob) == preBobSeq);
             BEAST_EXPECT(env.balance(bob) == preBob);
@@ -1106,11 +1118,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -1143,21 +1157,25 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                pastSeqResult,
                 batch::outer(alice, preAliceSeq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq + 1),
-                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq - 10),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq - 1),
                 batch::Sig(bob));
 
             env.close();
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                };
+                std::vector<TestLedgerData> testCases;
+                if (!rejectPastSeq)
+                {
+                    testCases.push_back({
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    });
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -1168,9 +1186,9 @@ class Batch_test : public beast::unit_test::Suite
                 validateClosedLedger(env, testCases);
             }
 
-            // Alice pays fee & Bob should not be affected.
-            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
-            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+            // Bob should not be affected.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.seq(bob) == preBobSeq);
             BEAST_EXPECT(env.balance(bob) == preBob);
@@ -1198,11 +1216,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -1235,7 +1255,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                pastSeqResult,
                 batch::outer(alice, preAliceSeq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq),
                 batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
@@ -1243,13 +1263,17 @@ class Batch_test : public beast::unit_test::Suite
 
             env.close();
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                };
+                std::vector<TestLedgerData> testCases;
+                if (!rejectPastSeq)
+                {
+                    testCases.push_back({
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    });
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -1260,13 +1284,117 @@ class Batch_test : public beast::unit_test::Suite
                 validateClosedLedger(env, testCases);
             }
 
-            // Alice pays fee & Bob should not be affected.
-            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
-            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+            // Bob should not be affected.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.seq(bob) == preBobSeq);
             BEAST_EXPECT(env.balance(bob) == preBob);
             BEAST_EXPECT(env.balance(bob, usd.issue()) == preBobUSD);
+        }
+
+        // With fixCleanup3_5_0, preclaim also rejects an inner Ticket that is
+        // already used or was never created.
+        TER const usedTicketResult = rejectPastSeq ? TER{tefNO_TICKET} : TER{tesSUCCESS};
+        auto const ticketBatchFee = batch::calcBatchFee(env, 1, 2);
+        std::uint32_t const aliceTicketSeq{env.seq(alice) + 1};
+        env(ticket::create(alice, 2));
+        env.close();
+
+        // Invalid: Alice Ticket was never created
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            submitBatch(
+                env,
+                usedTicketResult,
+                batch::outer(alice, preAliceSeq, ticketBatchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(10)), 0, aliceTicketSeq - 1),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                batch::Sig(bob));
+            env.close();
+
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
+            BEAST_EXPECT(env.seq(bob) == preBobSeq);
+            BEAST_EXPECT(env.balance(bob) == preBob);
+        }
+
+        // Invalid: Outer and Inner Ticket are the same
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            submitBatch(
+                env,
+                usedTicketResult,
+                batch::outer(alice, 0, ticketBatchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(10)), 0, aliceTicketSeq),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                ticket::Use(aliceTicketSeq),
+                batch::Sig(bob));
+            env.close();
+
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq);
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
+            // The ticket is still there only if the batch was rejected.
+            BEAST_EXPECT(
+                (env.le(keylet::ticket(alice, SeqProxy::rawTicket(aliceTicketSeq))) != nullptr) ==
+                rejectPastSeq);
+            BEAST_EXPECT(env.seq(bob) == preBobSeq);
+            BEAST_EXPECT(env.balance(bob) == preBob);
+        }
+
+        // Invalid: Outer Sequence and Inner Ticket have the same value
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            submitBatch(
+                env,
+                usedTicketResult,
+                batch::outer(alice, preAliceSeq, ticketBatchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(10)), 0, preAliceSeq),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                batch::Sig(bob));
+            env.close();
+
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
+            BEAST_EXPECT(env.seq(bob) == preBobSeq);
+            BEAST_EXPECT(env.balance(bob) == preBob);
+        }
+
+        // Valid: a past inner Sequence does not reject a batch that is not
+        // all-or-nothing, because the other inner transactions still apply.
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+            submitBatch(
+                env,
+                tesSUCCESS,
+                batch::outer(alice, preAliceSeq, batchFee, tfIndependent),
+                batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq - 1),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                batch::Sig(bob));
+            env.close();
+
+            // Alice pays the fee and only Bob's payment applies.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
+            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee + XRP(5));
+            BEAST_EXPECT(env.seq(bob) == preBobSeq + 1);
+            BEAST_EXPECT(env.balance(bob) == preBob - XRP(5));
         }
     }
 
@@ -1451,7 +1579,6 @@ class Batch_test : public beast::unit_test::Suite
         using namespace test::jtx;
         using namespace std::literals;
 
-        // telENV_RPC_FAILED: Batch: txns array exceeds 8 entries.
         {
             Env env{*this, features};
 
@@ -1489,7 +1616,7 @@ class Batch_test : public beast::unit_test::Suite
 
             auto const batchFee = batch::calcBatchFee(env, 0, 9);
             auto const aliceSeq = env.seq(alice);
-            auto jt = env.jtnofill(
+            auto const jt = env.jtnofill(
                 batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(1)), aliceSeq),
                 batch::Inner(pay(alice, bob, XRP(1)), aliceSeq),
@@ -1637,21 +1764,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1681,11 +1814,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1714,11 +1849,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1747,11 +1884,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1803,33 +1942,40 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
             // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(alice) == seq + 4);
 
-            // Alice pays XRP & Fee; Bob receives XRP
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
         }
@@ -1852,21 +1998,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1896,16 +2048,20 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1935,16 +2091,20 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -1974,16 +2134,20 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2019,31 +2183,41 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "OfferCreate",
-                 .result = "tecKILLED",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "OfferCreate",
-                 .result = "tecKILLED",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "OfferCreate",
-                 .result = "tecKILLED",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
-                {.index = 4,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[3],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "OfferCreate",
+                    .result = "tecKILLED",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "OfferCreate",
+                    .result = "tecKILLED",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "OfferCreate",
+                    .result = "tecKILLED",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 4,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[3],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2091,23 +2265,26 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
             // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(alice) == seq + 2);
 
-            // Alice pays XRP & Fee; Bob receives XRP
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
         }
@@ -2130,31 +2307,41 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
-                {.index = 4,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[3],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 4,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[3],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2185,26 +2372,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2235,21 +2430,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2280,21 +2481,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2325,26 +2532,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "OfferCreate",
-                 .result = "tecKILLED",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "OfferCreate",
+                    .result = "tecKILLED",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2392,31 +2607,41 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
-                {.index = 4,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[3],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 4,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[3],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2447,31 +2672,41 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tecUNFUNDED_PAYMENT",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
-                {.index = 4,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[3],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tecUNFUNDED_PAYMENT",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 4,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[3],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2502,26 +2737,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[3],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[3],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2552,26 +2795,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[3],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[3],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2601,26 +2852,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "OfferCreate",
-                 .result = "tecKILLED",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "OfferCreate",
+                    .result = "tecKILLED",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -2654,11 +2913,12 @@ class Batch_test : public beast::unit_test::Suite
         // Any transaction carrying tfInnerBatchTxn is rejected in checkValidity()
         // before it reaches the tx engine, regardless of its signing fields or
         // whether the amendment is enabled.
-        auto submitAndValidate = [&](std::string caseName, Slice const& slice, int line) {
+        auto const submitAndValidate = [&](std::string caseName, Slice const& slice, int line) {
             testcase << testName << caseName;
             auto const jrr = env.rpc("submit", strHex(slice))[jss::result];
             expect(
                 jrr[jss::status] == "error" && jrr[jss::error] == "invalidTransaction" &&
+                    !jrr.isMember(jss::error_code) && jrr[jss::error_message].isNull() &&
                     jrr[jss::error_exception] ==
                         "fails local checks: Batch inner transactions are never "
                         "considered validly signed.",
@@ -2727,7 +2987,7 @@ class Batch_test : public beast::unit_test::Suite
         // - has no `Signers` field
         // + has `tfInnerBatchTxn` flag
         {
-            auto txn = batch::Inner(pay(alice, bob, XRP(1)), env.seq(alice));
+            auto const txn = batch::Inner(pay(alice, bob, XRP(1)), env.seq(alice));
             STParsedJSONObject parsed("test", txn.getTxn());
             Serializer s;
             parsed.object->add(s);  // NOLINT(bugprone-unchecked-optional-access)
@@ -2746,7 +3006,8 @@ class Batch_test : public beast::unit_test::Suite
                 obj.setFieldU32(sfLedgerSequence, seq);
                 obj.setFieldU32(sfFlags, tfInnerBatchTxn);
             });
-            auto txn = batch::Inner(amendTx.getJson(JsonOptions::Values::None), env.seq(alice));
+            auto const txn =
+                batch::Inner(amendTx.getJson(JsonOptions::Values::None), env.seq(alice));
             STParsedJSONObject parsed("test", txn.getTxn());
             Serializer s;
             parsed.object->add(s);  // NOLINT(bugprone-unchecked-optional-access)
@@ -2793,21 +3054,27 @@ class Batch_test : public beast::unit_test::Suite
         env.close();
 
         std::vector<TestLedgerData> const testCases = {
-            {.index = 0,
-             .txType = "Batch",
-             .result = "tesSUCCESS",
-             .txHash = batchID,
-             .batchID = std::nullopt},
-            {.index = 1,
-             .txType = "Payment",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[0],
-             .batchID = batchID},
-            {.index = 2,
-             .txType = "AccountSet",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[1],
-             .batchID = batchID},
+            {
+                .index = 0,
+                .txType = "Batch",
+                .result = "tesSUCCESS",
+                .txHash = batchID,
+                .batchID = std::nullopt,
+            },
+            {
+                .index = 1,
+                .txType = "Payment",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[0],
+                .batchID = batchID,
+            },
+            {
+                .index = 2,
+                .txType = "AccountSet",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[1],
+                .batchID = batchID,
+            },
         };
         validateClosedLedger(env, testCases);
 
@@ -2941,21 +3208,27 @@ class Batch_test : public beast::unit_test::Suite
         env.close();
 
         std::vector<TestLedgerData> const testCases = {
-            {.index = 0,
-             .txType = "Batch",
-             .result = "tesSUCCESS",
-             .txHash = batchID,
-             .batchID = std::nullopt},
-            {.index = 1,
-             .txType = "AccountSet",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[0],
-             .batchID = batchID},
-            {.index = 2,
-             .txType = "Payment",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[1],
-             .batchID = batchID},
+            {
+                .index = 0,
+                .txType = "Batch",
+                .result = "tesSUCCESS",
+                .txHash = batchID,
+                .batchID = std::nullopt,
+            },
+            {
+                .index = 1,
+                .txType = "AccountSet",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[0],
+                .batchID = batchID,
+            },
+            {
+                .index = 2,
+                .txType = "Payment",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[1],
+                .batchID = batchID,
+            },
         };
         validateClosedLedger(env, testCases);
 
@@ -3008,21 +3281,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "AccountDelete",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "AccountDelete",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -3063,30 +3342,37 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "AccountDelete",
-                 .result = "tecHAS_OBLIGATIONS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
-                {.index = 3,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[2],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "AccountDelete",
+                    .result = "tecHAS_OBLIGATIONS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 3,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[2],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
-            // Alice does not exist; Bob receives XRP
             BEAST_EXPECT(env.le(keylet::account(alice)));
             BEAST_EXPECT(env.balance(bob) == preBob + XRP(3));
         }
@@ -3120,11 +3406,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -3139,9 +3427,7 @@ class Batch_test : public beast::unit_test::Suite
     {
         testcase("loan");
 
-        bool const lendingBatchEnabled = !std::ranges::any_of(
-            Batch::kDisabledTxTypes,
-            [](auto const& disabled) { return disabled == ttLOAN_BROKER_SET; });
+        bool const lendingBatchEnabled = features[featureLendingProtocolV1_2];
 
         using namespace test::jtx;
 
@@ -3168,7 +3454,12 @@ class Batch_test : public beast::unit_test::Suite
         auto const debtMaximumValue = asset(25'000).value();
         auto const coverDepositValue = asset(1000).value();
 
-        auto [tx, vaultKeylet] = vault.create({.owner = lender, .asset = asset});
+        // Under featureLendingProtocolV1_1 LoanBrokerSet::preclaim only
+        // accepts closed-ended vaults, so build one with a subscription
+        // window that lets the lender deposit now, then advance the clock
+        // past SubscriptionDate before creating loans.
+        auto [tx, vaultKeylet, subscriptionDate] =
+            vault.createClosedEnded({.owner = lender, .asset = asset});
         env(tx);
         env.close();
         BEAST_EXPECT(env.le(vaultKeylet));
@@ -3176,7 +3467,11 @@ class Batch_test : public beast::unit_test::Suite
         env(vault.deposit({.depositor = lender, .id = vaultKeylet.key, .amount = deposit}));
         env.close();
 
-        auto const brokerKeylet = keylet::loanBroker(lender.id(), env.seq(lender));
+        // Move into the Investment phase before creating loans.
+        vault.closePastSubscription(subscriptionDate);
+
+        auto const brokerKeylet =
+            keylet::loanBroker(lender.id(), SeqProxy::rawSequence(env.seq(lender)));
 
         {
             using namespace loan_broker;
@@ -3198,7 +3493,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const lenderSeq = env.seq(lender);
             auto const batchFee = batch::calcBatchFee(env, 0, 2);
 
-            auto const loanKeylet = keylet::loan(brokerKeylet.key, 1);
+            auto const loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
             {
                 auto const [txIDs, batchID] = submitBatch(
                     env,
@@ -3281,8 +3576,12 @@ class Batch_test : public beast::unit_test::Suite
                     batch::Sig(borrower));
             }
             env.close();
-            BEAST_EXPECT(env.le(brokerKeylet));
             BEAST_EXPECT(!env.le(loanKeylet));
+            auto const brokerSleBefore = env.le(brokerKeylet);
+            if (!BEAST_EXPECT(brokerSleBefore))
+                return;
+            auto const coverAvailableBefore = brokerSleBefore->at(sfCoverAvailable);
+            auto const coverDepositAmount = asset(100).value();
             {
                 // LoanSet normally charges at least 2x base fee, but since the
                 // signature check is done by the batch, it only charges the
@@ -3301,17 +3600,63 @@ class Batch_test : public beast::unit_test::Suite
                             Fee(kNone),
                             Seq(kNone)),
                         lenderSeq + 1),
-                    batch::Inner(manage(lender, loanKeylet.key, tfLoanImpair), lenderSeq + 2),
+                    batch::Inner(
+                        loan_broker::coverDeposit(lender, brokerKeylet.key, coverDepositAmount),
+                        lenderSeq + 2),
                     batch::Sig(borrower));
             }
             env.close();
-            BEAST_EXPECT(env.le(brokerKeylet));
-            if (auto const sleLoan = env.le(loanKeylet);
-                lendingBatchEnabled ? BEAST_EXPECT(sleLoan) : !BEAST_EXPECT(!sleLoan))
+            BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == lendingBatchEnabled);
+            if (auto const brokerSle = env.le(brokerKeylet); BEAST_EXPECT(brokerSle))
             {
-                BEAST_EXPECT(sleLoan->isFlag(lsfLoanImpaired));
+                auto const expectedCover = lendingBatchEnabled
+                    ? coverAvailableBefore + coverDepositAmount
+                    : coverAvailableBefore;
+                BEAST_EXPECT(brokerSle->at(sfCoverAvailable) == expectedCover);
             }
         }
+    }
+
+    void
+    testLendingAmendment(FeatureBitset features)
+    {
+        testcase("lending amendment");
+
+        using namespace test::jtx;
+
+        // Before LendingProtocolV1_2 a Vault inner transaction rejects the whole batch.
+        auto const checkVaultBatch = [this](FeatureBitset amendments) {
+            bool const lendingBatchEnabled = amendments[featureLendingProtocolV1_2];
+            Env env{*this, amendments};
+
+            Account const payer{"payer"};
+            Account const lender{"lender"};
+            env.fund(XRP(100'000), payer, lender);
+            env.close();
+
+            Vault const vault{env};
+            auto [create, vaultKeylet] = vault.create({.owner = lender, .asset = xrpIssue()});
+
+            auto const payerSeq = env.seq(payer);
+            auto const lenderSeq = env.seq(lender);
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+            submitBatch(
+                env,
+                lendingBatchEnabled ? TER{tesSUCCESS} : TER{temINVALID_INNER_BATCH},
+                batch::outer(payer, payerSeq, batchFee, tfAllOrNothing),
+                batch::Inner(create, lenderSeq),
+                batch::Inner(
+                    vault.deposit(
+                        {.depositor = lender, .id = vaultKeylet.key, .amount = XRP(1'000)}),
+                    lenderSeq + 1),
+                batch::Sig(lender));
+            env.close();
+
+            BEAST_EXPECT(static_cast<bool>(env.le(vaultKeylet)) == lendingBatchEnabled);
+        };
+
+        checkVaultBatch(features - featureLendingProtocolV1_2);
+        checkVaultBatch(features);
     }
 
     void
@@ -3347,7 +3692,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const preBobUSD = env.balance(bob, usd.issue());
 
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
-            uint256 const chkID{getCheckIndex(bob, env.seq(bob))};
+            UInt256 const chkID{getCheckIndex(bob, env.seq(bob))};
             auto const [txIDs, batchID] = submitBatch(
                 env,
                 tesSUCCESS,
@@ -3358,35 +3703,39 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "CheckCreate",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "CheckCash",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "CheckCreate",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "CheckCash",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
             // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(alice) == aliceSeq + 2);
 
-            // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(bob) == bobSeq + 1);
 
             // Alice pays Fee; Bob XRP Unchanged
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
 
-            // Alice pays USD & Bob receives USD
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD + usd(10));
             BEAST_EXPECT(env.balance(bob, usd.issue()) == preBobUSD - usd(10));
         }
@@ -3404,7 +3753,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const preBobUSD = env.balance(bob, usd.issue());
 
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
-            uint256 const chkID{getCheckIndex(bob, env.seq(bob))};
+            UInt256 const chkID{getCheckIndex(bob, env.seq(bob))};
             auto const [txIDs, batchID] = submitBatch(
                 env,
                 tesSUCCESS,
@@ -3416,21 +3765,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "CheckCreate",
-                 .result = "tecDST_TAG_NEEDED",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "CheckCash",
-                 .result = "tecNO_ENTRY",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "CheckCreate",
+                    .result = "tecDST_TAG_NEEDED",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "CheckCash",
+                    .result = "tecNO_ENTRY",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -3444,7 +3799,6 @@ class Batch_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
 
-            // Alice pays USD & Bob receives USD
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.balance(bob, usd.issue()) == preBobUSD);
         }
@@ -3481,7 +3835,7 @@ class Batch_test : public beast::unit_test::Suite
         auto const preBobUSD = env.balance(bob, usd.issue());
 
         auto const batchFee = batch::calcBatchFee(env, 1, 3);
-        uint256 const chkID{getCheckIndex(bob, bobSeq + 1)};
+        UInt256 const chkID{getCheckIndex(bob, bobSeq + 1)};
         auto const [txIDs, batchID] = submitBatch(
             env,
             tesSUCCESS,
@@ -3493,26 +3847,34 @@ class Batch_test : public beast::unit_test::Suite
         env.close();
 
         std::vector<TestLedgerData> const testCases = {
-            {.index = 0,
-             .txType = "Batch",
-             .result = "tesSUCCESS",
-             .txHash = batchID,
-             .batchID = std::nullopt},
-            {.index = 1,
-             .txType = "TicketCreate",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[0],
-             .batchID = batchID},
-            {.index = 2,
-             .txType = "CheckCreate",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[1],
-             .batchID = batchID},
-            {.index = 3,
-             .txType = "CheckCash",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[2],
-             .batchID = batchID},
+            {
+                .index = 0,
+                .txType = "Batch",
+                .result = "tesSUCCESS",
+                .txHash = batchID,
+                .batchID = std::nullopt,
+            },
+            {
+                .index = 1,
+                .txType = "TicketCreate",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[0],
+                .batchID = batchID,
+            },
+            {
+                .index = 2,
+                .txType = "CheckCreate",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[1],
+                .batchID = batchID,
+            },
+            {
+                .index = 3,
+                .txType = "CheckCash",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[2],
+                .batchID = batchID,
+            },
         };
         validateClosedLedger(env, testCases);
 
@@ -3558,7 +3920,7 @@ class Batch_test : public beast::unit_test::Suite
         auto const preBobUSD = env.balance(bob, usd.issue());
 
         auto const batchFee = batch::calcBatchFee(env, 2, 2);
-        uint256 const chkID{getCheckIndex(bob, env.seq(bob))};
+        UInt256 const chkID{getCheckIndex(bob, env.seq(bob))};
         auto const [txIDs, batchID] = submitBatch(
             env,
             tesSUCCESS,
@@ -3569,21 +3931,27 @@ class Batch_test : public beast::unit_test::Suite
         env.close();
 
         std::vector<TestLedgerData> const testCases = {
-            {.index = 0,
-             .txType = "Batch",
-             .result = "tesSUCCESS",
-             .txHash = batchID,
-             .batchID = std::nullopt},
-            {.index = 1,
-             .txType = "CheckCreate",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[0],
-             .batchID = batchID},
-            {.index = 2,
-             .txType = "CheckCash",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[1],
-             .batchID = batchID},
+            {
+                .index = 0,
+                .txType = "Batch",
+                .result = "tesSUCCESS",
+                .txHash = batchID,
+                .batchID = std::nullopt,
+            },
+            {
+                .index = 1,
+                .txType = "CheckCreate",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[0],
+                .batchID = batchID,
+            },
+            {
+                .index = 2,
+                .txType = "CheckCash",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[1],
+                .batchID = batchID,
+            },
         };
         validateClosedLedger(env, testCases);
 
@@ -3633,21 +4001,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -3693,21 +4067,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -3754,21 +4134,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -3827,21 +4213,27 @@ class Batch_test : public beast::unit_test::Suite
 
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -3850,11 +4242,13 @@ class Batch_test : public beast::unit_test::Suite
             {
                 // next ledger contains noop txn
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "AccountSet",
-                     .result = "tesSUCCESS",
-                     .txHash = noopTxnID,
-                     .batchID = std::nullopt},
+                    {
+                        .index = 0,
+                        .txType = "AccountSet",
+                        .result = "tesSUCCESS",
+                        .txHash = noopTxnID,
+                        .batchID = std::nullopt,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -3887,21 +4281,27 @@ class Batch_test : public beast::unit_test::Suite
 
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -3938,21 +4338,27 @@ class Batch_test : public beast::unit_test::Suite
 
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -3992,26 +4398,34 @@ class Batch_test : public beast::unit_test::Suite
 
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "AccountSet",
-                     .result = "tesSUCCESS",
-                     .txHash = noopTxnID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 3,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                    {
+                        .index = 0,
+                        .txType = "AccountSet",
+                        .result = "tesSUCCESS",
+                        .txHash = noopTxnID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 3,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -4041,6 +4455,10 @@ class Batch_test : public beast::unit_test::Suite
             // IMPORTANT: The batch txn is applied first, then the noop txn.
             // Because of this ordering, the noop txn is not applied and is
             // overwritten by the payment in the batch transaction.
+            // With fixCleanup3_5_0, the open ledger rejects the batch because
+            // the noop txn already used the ticket, so only the noop txn
+            // goes into the ledger.
+            bool const rejectUsedTicket = features[fixCleanup3_5_0];
             Env env{*this, features};
             env.fund(XRP(10000), alice, bob);
             env.close();
@@ -4059,7 +4477,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 0, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                rejectUsedTicket ? TER{tefNO_TICKET} : TER{tesSUCCESS},
                 batch::outer(alice, 0, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(1)), 0, aliceTicketSeq + 1),
                 batch::Inner(pay(alice, bob, XRP(2)), aliceSeq),
@@ -4067,23 +4485,41 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                std::vector<TestLedgerData> testCases = {
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
+                if (rejectUsedTicket)
+                {
+                    testCases = {
+                        {
+                            .index = 0,
+                            .txType = "AccountSet",
+                            .result = "tesSUCCESS",
+                            .txHash = to_string(noopTxn.stx->getTransactionID()),
+                            .batchID = std::nullopt,
+                        },
+                    };
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -4127,21 +4563,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -4152,6 +4594,59 @@ class Batch_test : public beast::unit_test::Suite
                 std::vector<TestLedgerData> const testCases = {};
                 validateClosedLedger(env, testCases);
             }
+        }
+
+        // Two Batch Txns in the same open ledger w/ same inner ticket
+        {
+            // Inner txns do not run in the open ledger, so both batches go
+            // into it. When the ledger is built, only the first batch's inner
+            // txns apply. The other batch must still go into the ledger and
+            // pay its fee.
+            Env env{*this, features};
+            auto const carol = Account("carol");
+            env.fund(XRP(10000), alice, bob, carol);
+            env.close();
+
+            std::uint32_t const aliceTicketSeq{env.seq(alice) + 1};
+            env(ticket::create(alice, 10));
+            env.close();
+
+            auto const aliceSeq = env.seq(alice);
+            auto const carolSeq = env.seq(carol);
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+            auto const [aliceTxIDs, aliceBatchID] = submitBatch(
+                env,
+                tesSUCCESS,
+                batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), 0, aliceTicketSeq),
+                batch::Inner(pay(bob, alice, XRP(2)), env.seq(bob)),
+                batch::Sig(bob));
+            auto const [carolTxIDs, carolBatchID] = submitBatch(
+                env,
+                tesSUCCESS,
+                batch::outer(carol, carolSeq, batchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, carol, XRP(3)), 0, aliceTicketSeq),
+                batch::Inner(pay(carol, alice, XRP(4)), carolSeq + 1),
+                batch::Sig(alice));
+            env.close();
+
+            // Both batches and the two inner txns of one batch.
+            auto const jrr = getLastLedger(env);
+            auto const& txns = jrr[jss::result][jss::ledger][jss::transactions];
+            BEAST_EXPECT(txns.size() == 4);
+            int batches = 0;
+            for (auto const& txn : txns)
+            {
+                if (txn[sfTransactionType.jsonName] != "Batch")
+                    continue;
+                ++batches;
+                BEAST_EXPECT(txn[jss::metaData][sfTransactionResult.jsonName] == "tesSUCCESS");
+            }
+            BEAST_EXPECT(batches == 2);
+
+            // Both outer txns consumed their Sequence.
+            BEAST_EXPECT(env.seq(alice) == aliceSeq + 1);
+            BEAST_EXPECT(env.seq(carol) >= carolSeq + 1);
         }
     }
 
@@ -4184,7 +4679,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const aliceSeq = env.seq(alice);
 
             // CheckCash Txn
-            uint256 const chkID{getCheckIndex(alice, aliceSeq)};
+            UInt256 const chkID{getCheckIndex(alice, aliceSeq)};
             auto const objTxn = env.jt(check::cash(bob, chkID, XRP(10)));
             auto const objTxnID = to_string(objTxn.stx->getTransactionID());
             env(objTxn, Ter(tecNO_ENTRY));
@@ -4202,26 +4697,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "CheckCreate",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
-                    {.index = 3,
-                     .txType = "CheckCash",
-                     .result = "tesSUCCESS",
-                     .txHash = objTxnID,
-                     .batchID = std::nullopt},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "CheckCreate",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 3,
+                        .txType = "CheckCash",
+                        .result = "tesSUCCESS",
+                        .txHash = objTxnID,
+                        .batchID = std::nullopt,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -4248,7 +4751,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const bobSeq = env.seq(bob);
 
             // CheckCreate Txn
-            uint256 const chkID{getCheckIndex(alice, aliceSeq)};
+            UInt256 const chkID{getCheckIndex(alice, aliceSeq)};
             auto const objTxn = env.jt(check::create(alice, bob, XRP(10)));
             auto const objTxnID = to_string(objTxn.stx->getTransactionID());
             env(objTxn, Ter(tesSUCCESS));
@@ -4267,26 +4770,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "CheckCreate",
-                     .result = "tesSUCCESS",
-                     .txHash = objTxnID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 2,
-                     .txType = "CheckCash",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 3,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
+                    {
+                        .index = 0,
+                        .txType = "CheckCreate",
+                        .result = "tesSUCCESS",
+                        .txHash = objTxnID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "CheckCash",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 3,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -4311,7 +4822,7 @@ class Batch_test : public beast::unit_test::Suite
 
             // Batch Txn
             auto const batchFee = batch::calcBatchFee(env, 0, 2);
-            uint256 const chkID{getCheckIndex(alice, aliceSeq)};
+            UInt256 const chkID{getCheckIndex(alice, aliceSeq)};
             auto const [txIDs, batchID] = submitBatch(
                 env,
                 tesSUCCESS,
@@ -4328,26 +4839,34 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
             {
                 std::vector<TestLedgerData> const testCases = {
-                    {.index = 0,
-                     .txType = "Batch",
-                     .result = "tesSUCCESS",
-                     .txHash = batchID,
-                     .batchID = std::nullopt},
-                    {.index = 1,
-                     .txType = "CheckCreate",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[0],
-                     .batchID = batchID},
-                    {.index = 2,
-                     .txType = "Payment",
-                     .result = "tesSUCCESS",
-                     .txHash = txIDs[1],
-                     .batchID = batchID},
-                    {.index = 3,
-                     .txType = "CheckCash",
-                     .result = "tesSUCCESS",
-                     .txHash = objTxnID,
-                     .batchID = std::nullopt},
+                    {
+                        .index = 0,
+                        .txType = "Batch",
+                        .result = "tesSUCCESS",
+                        .txHash = batchID,
+                        .batchID = std::nullopt,
+                    },
+                    {
+                        .index = 1,
+                        .txType = "CheckCreate",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[0],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 2,
+                        .txType = "Payment",
+                        .result = "tesSUCCESS",
+                        .txHash = txIDs[1],
+                        .batchID = batchID,
+                    },
+                    {
+                        .index = 3,
+                        .txType = "CheckCash",
+                        .result = "tesSUCCESS",
+                        .txHash = objTxnID,
+                        .batchID = std::nullopt,
+                    },
                 };
                 validateClosedLedger(env, testCases);
             }
@@ -4371,7 +4890,7 @@ class Batch_test : public beast::unit_test::Suite
 
         STTx const stx = STTx(ttAMENDMENT, [&](auto& obj) {
             obj.setAccountID(sfAccount, AccountID());
-            obj.setFieldH256(sfAmendment, uint256(2));
+            obj.setFieldH256(sfAmendment, UInt256(2));
             obj.setFieldU32(sfLedgerSequence, env.seq(alice));
             obj.setFieldU32(sfFlags, tfInnerBatchTxn);
         });
@@ -4440,26 +4959,34 @@ class Batch_test : public beast::unit_test::Suite
         env.close();
 
         std::vector<TestLedgerData> const testCases = {
-            {.index = 0,
-             .txType = "Payment",
-             .result = "tesSUCCESS",
-             .txHash = payTxn1ID,
-             .batchID = std::nullopt},
-            {.index = 1,
-             .txType = "Batch",
-             .result = "tesSUCCESS",
-             .txHash = batchID,
-             .batchID = std::nullopt},
-            {.index = 2,
-             .txType = "Payment",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[0],
-             .batchID = batchID},
-            {.index = 3,
-             .txType = "Payment",
-             .result = "tesSUCCESS",
-             .txHash = txIDs[1],
-             .batchID = batchID},
+            {
+                .index = 0,
+                .txType = "Payment",
+                .result = "tesSUCCESS",
+                .txHash = payTxn1ID,
+                .batchID = std::nullopt,
+            },
+            {
+                .index = 1,
+                .txType = "Batch",
+                .result = "tesSUCCESS",
+                .txHash = batchID,
+                .batchID = std::nullopt,
+            },
+            {
+                .index = 2,
+                .txType = "Payment",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[0],
+                .batchID = batchID,
+            },
+            {
+                .index = 3,
+                .txType = "Payment",
+                .result = "tesSUCCESS",
+                .txHash = txIDs[1],
+                .batchID = batchID,
+            },
         };
         validateClosedLedger(env, testCases);
 
@@ -4467,11 +4994,13 @@ class Batch_test : public beast::unit_test::Suite
         {
             // next ledger includes the payment txn
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = payTxn2ID,
-                 .batchID = std::nullopt},
+                {
+                    .index = 0,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = payTxn2ID,
+                    .batchID = std::nullopt,
+                },
             };
             validateClosedLedger(env, testCases);
         }
@@ -4479,12 +5008,77 @@ class Batch_test : public beast::unit_test::Suite
         // Alice consumes sequences (# of txns)
         BEAST_EXPECT(env.seq(alice) == aliceSeq + 3);
 
-        // Alice consumes sequences (# of txns)
         BEAST_EXPECT(env.seq(bob) == bobSeq + 2);
 
         // Alice pays XRP & Fee; Bob receives XRP & pays Fee
         BEAST_EXPECT(env.balance(alice) == preAlice - XRP(10) - batchFee - baseFee);
         BEAST_EXPECT(env.balance(bob) == preBob + XRP(10) - baseFee);
+    }
+
+    void
+    testInnerTxnsNotInOpenLedger(FeatureBitset features)
+    {
+        testcase("inner txns not in open ledger");
+
+        using namespace test::jtx;
+
+        Env env{*this, features};
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        env.fund(XRP(10000), alice, bob);
+        env.close();
+
+        auto const aliceSeq = env.seq(alice);
+        auto const bobSeq = env.seq(bob);
+        auto const batchFee = batch::calcBatchFee(env, 1, 2);
+        auto const batchTxn = env.jt(
+            batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
+            batch::Inner(pay(alice, bob, XRP(10)), aliceSeq + 1),
+            batch::Inner(pay(bob, alice, XRP(5)), bobSeq),
+            batch::Sig(bob));
+        env(batchTxn, Ter(tesSUCCESS));
+
+        auto const batchID = batchTxn.stx->getTransactionID();
+        auto const innerIDs = batchTxn.stx->getBatchTransactionIDs();
+
+        // RCLConsensus::Adaptor::onClose builds the initial proposal set from this tx map.
+        auto const expectOnlyOuterInOpenLedger = [&] {
+            auto const view = env.app().getOpenLedger().current();
+            BEAST_EXPECT(std::distance(view->txs.begin(), view->txs.end()) == 1);
+            BEAST_EXPECT(view->txExists(batchID));
+            for (auto const& id : innerIDs)
+                BEAST_EXPECT(!view->txExists(id));
+            for (auto const& [tx, meta] : view->txs)
+                BEAST_EXPECT(!tx->isFlag(tfInnerBatchTxn));
+            BEAST_EXPECT(env.seq(bob) == bobSeq);
+        };
+        expectOnlyOuterInOpenLedger();
+
+        // Rebuild the open ledger on the same parent, as when a consensus round leaves the Batch
+        // out and OpenLedger::accept carries it over.
+        {
+            OrderedTxs retries{uint256{}};
+            env.app().getOpenLedger().accept(
+                env.app(),
+                env.current()->rules(),
+                env.app().getLedgerMaster().getClosedLedger(),
+                OrderedTxs{uint256{}},
+                false,
+                retries,
+                TapNone,
+                "test");
+            BEAST_EXPECT(retries.empty());
+            expectOnlyOuterInOpenLedger();
+        }
+
+        // Inner txns enter only the ledger built from the agreed set.
+        env.close();
+        auto const closed = env.closed();
+        BEAST_EXPECT(closed->txExists(batchID));
+        for (auto const& id : innerIDs)
+            BEAST_EXPECT(closed->txExists(id));
+        BEAST_EXPECT(env.seq(bob) == bobSeq + 1);
     }
 
     void
@@ -4507,9 +5101,9 @@ class Batch_test : public beast::unit_test::Suite
                 nullptr,
                 beast::Severity::Error};
 
-            auto alice = Account("alice");
-            auto bob = Account("bob");
-            auto carol = Account("carol");
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const carol = Account("carol");
 
             // Fund across several ledgers so the TxQ metrics stay restricted.
             env.fund(XRP(10000), noripple(alice, bob));
@@ -4558,9 +5152,9 @@ class Batch_test : public beast::unit_test::Suite
                 nullptr,
                 beast::Severity::Error};
 
-            auto alice = Account("alice");
-            auto bob = Account("bob");
-            auto carol = Account("carol");
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const carol = Account("carol");
 
             // Fund across several ledgers so the TxQ metrics stay restricted.
             env.fund(XRP(10000), noripple(alice, bob));
@@ -4586,10 +5180,112 @@ class Batch_test : public beast::unit_test::Suite
                     Ter(tesSUCCESS));
             }
 
-            checkMetrics(*this, env, 0, std::nullopt, 3, 2);
+            checkMetrics(*this, env, 0, std::nullopt, 5, 2);
 
             env(noop(carol), Ter(terQUEUED));
-            checkMetrics(*this, env, 1, std::nullopt, 3, 2);
+            checkMetrics(*this, env, 1, std::nullopt, 5, 2);
+        }
+
+        // a tfOnlyOne batch still count declared number of inner txs (the open ledger can't know
+        // which ones will run) and preceding tec failures are also committed
+        {
+            Env env{
+                *this,
+                makeSmallQueueConfig({{Keys::kMinimumTxnInLedgerStandalone, "2"}}),
+                features,
+                nullptr,
+                beast::Severity::Error};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const carol = Account("carol");
+
+            // Fund across several ledgers so the TxQ metrics stay restricted.
+            env.fund(XRP(10000), noripple(alice, bob));
+            env.close(env.now() + 5s, 10000ms);
+            env.fund(XRP(10000), noripple(carol));
+            env.close(env.now() + 5s, 10000ms);
+
+            // Fill the ledger leaving room for 1 queued transaction
+            env(noop(alice));
+            env(noop(alice));
+            checkMetrics(*this, env, 0, std::nullopt, 2, 2);
+
+            auto const aliceSeq = env.seq(alice);
+            auto const bobSeq = env.seq(bob);
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+
+            // Batch Successful
+            {
+                env(batch::outer(alice, aliceSeq, batchFee, tfOnlyOne),
+                    batch::Inner(pay(alice, bob, XRP(10)), aliceSeq + 1),
+                    batch::Inner(pay(bob, alice, XRP(5)), bobSeq),
+                    batch::Sig(bob),
+                    Ter(tesSUCCESS));
+            }
+
+            checkMetrics(*this, env, 0, std::nullopt, 5, 2);
+
+            env(noop(carol), Ter(terQUEUED));
+            checkMetrics(*this, env, 1, std::nullopt, 5, 2);
+        }
+
+        // applied inner batch transactions are sampled at the outer batch's
+        // fee level when computing the median fee level
+        {
+            Env env{*this, makeSmallQueueConfig(), features, nullptr, beast::Severity::Error};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            env.fund(XRP(10000), noripple(alice, bob));
+            env.close();
+
+            env(noop(bob));
+            env(noop(bob));
+
+            // Pay 1000x the base fee: fee level 256 * 1000 = 256000.
+            auto const aliceSeq = env.seq(alice);
+            auto const batchFee = batch::calcBatchFee(env, 0, 4);
+            env(batch::outer(alice, aliceSeq, batchFee * 1000, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 1),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 2),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 3),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 4),
+                Ter(tesSUCCESS));
+            env.close();
+
+            // Samples: 256, 256 and 5 x 256000, so the median is 256000.
+            // If the inner transactions were sampled at their own fee level
+            // of 0, the median would fall to the 128000 minimum.
+            auto const metrics = env.app().getTxQ().getMetrics(*env.current());
+            BEAST_EXPECT(metrics.medFeeLevel == FeeLevel64{256000});
+        }
+
+        // inner batch transactions are counted in the open ledger even if
+        // they are not applied when the ledger closes
+        {
+            Env env{*this, makeSmallQueueConfig(), features, nullptr, beast::Severity::Error};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            env.fund(XRP(10000), noripple(alice, bob));
+            env.close();
+
+            // The second inner payment is unfunded, so with tfAllOrNothing
+            // no inner transaction is applied when the ledger closes.
+            auto const aliceSeq = env.seq(alice);
+            auto const batchFee = batch::calcBatchFee(env, 0, 2);
+            env(batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 1),
+                batch::Inner(pay(alice, bob, XRP(100000)), aliceSeq + 2),
+                Ter(tesSUCCESS));
+
+            BEAST_EXPECT(env.app().getTxQ().getMetrics(*env.current()).txInLedger == 3);
+
+            env.close();
+
+            auto const closed = env.closed();
+            BEAST_EXPECT(std::distance(closed->txs.begin(), closed->txs.end()) == 1);
         }
 
         // A Batch is never queued, so it also cannot sit behind the account's
@@ -4603,8 +5299,8 @@ class Batch_test : public beast::unit_test::Suite
                 nullptr,
                 beast::Severity::Error};
 
-            auto alice = Account("alice");
-            auto bob = Account("bob");
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
 
             env.fund(XRP(10000), noripple(alice, bob));
             env.close(env.now() + 5s, 10000ms);
@@ -4652,16 +5348,16 @@ class Batch_test : public beast::unit_test::Suite
         env.fund(XRP(10000), alice, bob);
         env.close();
 
-        auto submitTx = [&](std::uint32_t flags) -> uint256 {
-            auto jt = env.jt(pay(alice, bob, XRP(1)), Txflags(flags));
+        auto const submitTx = [&](std::uint32_t flags) -> UInt256 {
+            auto const jt = env.jt(pay(alice, bob, XRP(1)), Txflags(flags));
             Serializer s;
             jt.stx->add(s);
             env.app().getOPs().submitTransaction(jt.stx);
             return jt.stx->getTransactionID();
         };
 
-        auto processTxn = [&](std::uint32_t flags) -> uint256 {
-            auto jt = env.jt(pay(alice, bob, XRP(1)), Txflags(flags));
+        auto const processTxn = [&](std::uint32_t flags) -> UInt256 {
+            auto const jt = env.jt(pay(alice, bob, XRP(1)), Txflags(flags));
             Serializer s;
             jt.stx->add(s);
             std::string reason;
@@ -4674,14 +5370,13 @@ class Batch_test : public beast::unit_test::Suite
         // Validate: NetworkOPs::submitTransaction()
         {
             // Submit a tx with tfInnerBatchTxn
-            uint256 const txBad = submitTx(tfInnerBatchTxn);
+            UInt256 const txBad = submitTx(tfInnerBatchTxn);
             BEAST_EXPECT(env.app().getHashRouter().getFlags(txBad) == HashRouterFlags::UNDEFINED);
         }
 
         // Validate: NetworkOPs::processTransaction()
         {
-            uint256 const txid = processTxn(tfInnerBatchTxn);
-            // HashRouter::getFlags() should return LedgerFlags::BAD
+            UInt256 const txid = processTxn(tfInnerBatchTxn);
             BEAST_EXPECT(env.app().getHashRouter().getFlags(txid) == HashRouterFlags::BAD);
         }
     }
@@ -4973,21 +5668,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -5036,23 +5737,71 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "DelegateSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "DelegateSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
                 // inner 2 fails: Alice's permission was revoked in inner 1.
             };
             validateClosedLedger(env, testCases);
 
             // The delegated payment never applied.
             BEAST_EXPECT(env.balance(mallory) == preMallory);
-            BEAST_EXPECT(env.rpc("tx", txIDs[1])[jss::result][jss::error] == "txnNotFound");
+            auto const txResult = env.rpc("tx", txIDs[1])[jss::result];
+            BEAST_EXPECT(txResult[jss::error] == "txnNotFound");
+            BEAST_EXPECT(txResult[jss::error_code] == RpcTxnNotFound);
+            BEAST_EXPECT(txResult[jss::error_message] == "Transaction not found.");
+        }
+
+        // Delegate is the zero account: zero becomes a required signer, but a
+        // matching zero BatchSigner must still be rejected in preflight.
+        {
+            Env env{*this, features};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            env.fund(XRP(10000), alice, bob);
+            env.close();
+
+            auto const zero = AccountID{beast::kZero};
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+            auto const aliceSeq = env.seq(alice);
+            auto const bobSeq = env.seq(bob);
+
+            auto inner = batch::Inner(pay(bob, alice, XRP(1)), bobSeq);
+            inner[jss::Delegate] = toBase58(zero);
+
+            auto jt = env.jtnofill(
+                batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
+                inner,
+                batch::Inner(pay(alice, bob, XRP(2)), aliceSeq + 1));
+
+            Serializer msg;
+            serializeBatch(
+                msg,
+                jt.stx->getAccountID(sfAccount),
+                jt.stx->getSeqProxy().value(),
+                tfAllOrNothing,
+                jt.stx->getBatchTransactionIDs());
+            finishMultiSigningData(zero, msg);
+            auto const sig = xrpl::sign(alice.pk(), alice.sk(), msg.slice());
+            auto& signer = jt.jv[sfBatchSigners.jsonName][0u][sfBatchSigner.jsonName];
+            signer[sfAccount.jsonName] = toBase58(zero);
+            signer[sfSigningPubKey.jsonName] = strHex(alice.pk());
+            signer[sfTxnSignature.jsonName] = strHex(Slice{sig.data(), sig.size()});
+
+            env(jt.jv, Ter(temBAD_SIGNER));
+            env.close();
         }
     }
 
@@ -5098,21 +5847,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -5161,21 +5916,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -5226,21 +5987,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "AccountSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "AccountSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -5303,21 +6070,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "MPTokenIssuanceSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "MPTokenIssuanceSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "MPTokenIssuanceSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "MPTokenIssuanceSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
         }
@@ -5359,21 +6132,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "TrustSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "TrustSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "TrustSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "TrustSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
         }
@@ -5414,22 +6193,29 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "TrustSet",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "TrustSet",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
                 // jv2 fails with terNO_DELEGATE_PERMISSION.
             };
             validateClosedLedger(env, testCases);
 
             // verify jv2 is not present in the closed ledger.
-            BEAST_EXPECT(env.rpc("tx", txIDs[1])[jss::result][jss::error] == "txnNotFound");
+            auto const txResult = env.rpc("tx", txIDs[1])[jss::result];
+            BEAST_EXPECT(txResult[jss::error] == "txnNotFound");
+            BEAST_EXPECT(txResult[jss::error_code] == RpcTxnNotFound);
+            BEAST_EXPECT(txResult[jss::error_message] == "Transaction not found.");
         }
     }
 
@@ -5452,7 +6238,7 @@ class Batch_test : public beast::unit_test::Suite
         {
             auto const baseFee = env.current()->fees().base;
             auto const aliceSeq = env.seq(alice);
-            auto jtx = env.jt(pay(alice, bob, XRP(1)));
+            auto const jtx = env.jt(pay(alice, bob, XRP(1)));
 
             Serializer s;
             jtx.stx->add(s);
@@ -5473,7 +6259,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const baseFee = env.current()->fees().base;
             auto const aliceSeq = env.seq(alice);
             env(fset(bob, asfRequireDest));
-            auto jtx = env.jt(pay(alice, bob, XRP(1)), Seq(aliceSeq));
+            auto const jtx = env.jt(pay(alice, bob, XRP(1)), Seq(aliceSeq));
 
             Serializer s;
             jtx.stx->add(s);
@@ -5493,7 +6279,7 @@ class Batch_test : public beast::unit_test::Suite
         {
             auto const baseFee = env.current()->fees().base;
             auto const aliceSeq = env.seq(alice);
-            auto jtx = env.jt(pay(alice, bob, XRP(1)), Seq(aliceSeq + 1));
+            auto const jtx = env.jt(pay(alice, bob, XRP(1)), Seq(aliceSeq + 1));
 
             Serializer s;
             jtx.stx->add(s);
@@ -5521,7 +6307,7 @@ class Batch_test : public beast::unit_test::Suite
         env.fund(XRP(10000), alice, bob, carol);
         env.close();
 
-        auto getBaseFee = [&](JTx const& jtx) -> XRPAmount {
+        auto const getBaseFee = [&](JTx const& jtx) -> XRPAmount {
             Serializer s;
             jtx.stx->add(s);
             return Batch::calculateBaseFee(*env.current(), *jtx.stx);
@@ -5532,7 +6318,7 @@ class Batch_test : public beast::unit_test::Suite
         {
             auto const seq = env.seq(alice);
             XRPAmount const batchFee = batch::calcBatchFee(env, 0, 2);
-            auto jtx = env.jt(
+            auto const jtx = env.jt(
                 batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 batch::Inner(batch::outer(alice, seq, batchFee, tfAllOrNothing), seq),
                 batch::Inner(pay(alice, bob, XRP(1)), seq + 2));
@@ -5545,7 +6331,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const seq = env.seq(alice);
             XRPAmount const batchFee = batch::calcBatchFee(env, 0, 2);
 
-            auto jtx = env.jt(
+            auto const jtx = env.jt(
                 batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
                 batch::Inner(pay(alice, bob, XRP(1)), seq + 2),
@@ -5565,7 +6351,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const seq = env.seq(alice);
             XRPAmount const batchFee = batch::calcBatchFee(env, 0, 2);
 
-            auto jtx = env.jt(
+            auto const jtx = env.jt(
                 batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(10)), seq + 1),
                 batch::Inner(pay(alice, bob, XRP(5)), seq + 2),
@@ -5579,7 +6365,7 @@ class Batch_test : public beast::unit_test::Suite
         {
             auto const seq = env.seq(alice);
             XRPAmount const batchFee = batch::calcBatchFee(env, 0, 2);
-            auto jtx = env.jt(
+            auto const jtx = env.jt(
                 batch::outer(alice, seq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
                 batch::Inner(pay(bob, alice, XRP(2)), seq + 2));
@@ -5608,8 +6394,6 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             // Submit a normal Payment with tfInnerBatchTxn flag.
-            // preflight1 must reject with temINVALID_INNER_BATCH because
-            // the flag is set but no parentBatchId exists.
             env(pay(alice, bob, XRP(1)), Txflags(tfInnerBatchTxn), Ter(telENV_RPC_FAILED));
             env.close();
 
@@ -5830,7 +6614,7 @@ class Batch_test : public beast::unit_test::Suite
         constexpr HashRouterFlags kSfSiggood = HashRouterFlags::PRIVATE2;
 
         // Valid batch: alice (outer) + an inner from bob, who co-signs.
-        auto buildValidBatch = [](Env& env) {
+        auto const buildValidBatch = [](Env& env) {
             auto const alice = Account("alice");
             auto const bob = Account("bob");
             auto const seq = env.seq(alice);
@@ -5848,7 +6632,7 @@ class Batch_test : public beast::unit_test::Suite
             env.fund(XRP(10000), Account("alice"), Account("bob"));
             env.close();
 
-            auto jt = buildValidBatch(env);
+            auto const jt = buildValidBatch(env);
             auto const txid = jt.stx->getTransactionID();
 
             BEAST_EXPECT(!any(env.app().getHashRouter().getFlags(txid) & kSfSiggood));
@@ -5905,6 +6689,7 @@ class Batch_test : public beast::unit_test::Suite
         testCheckAllSignatures(features);
         testAccountSet(features);
         testAccountDelete(features);
+        testLendingAmendment(features);
         testLoan(features);
         testObjectCreateSequence(features);
         testObjectCreateTicket(features);
@@ -5915,6 +6700,7 @@ class Batch_test : public beast::unit_test::Suite
         testObjectsOpenLedger(features);
         testPseudoTxn(features);
         testOpenLedger(features);
+        testInnerTxnsNotInOpenLedger(features);
         testBatchTxQueue(features);
         testBatchNetworkOps(features);
         testBatchDelegate(features);
@@ -5935,6 +6721,14 @@ public:
 
         auto const sa = testableAmendments();
         testWithFeats(sa);
+
+        // Sequence and Ticket checks without fixCleanup3_5_0.
+        auto const noFix = sa - fixCleanup3_5_0;
+        testBadSequence(noFix);
+        testAccountActivation(noFix);
+        testTickets(noFix);
+        testSequenceOpenLedger(noFix);
+        testTicketsOpenLedger(noFix);
     }
 };
 

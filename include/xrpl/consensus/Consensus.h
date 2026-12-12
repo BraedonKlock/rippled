@@ -1,3 +1,4 @@
+// cspell:words consensuslog
 #pragma once
 
 #include <xrpl/basics/Log.h>
@@ -21,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -251,7 +253,7 @@ checkConsensus(
  *     // Called when ledger is accepted by consensus
  *     void onAccept(Result const & result,
  *       RCLCxLedger const & prevLedger,
- *       NetClock::duration closeResolution,
+ *       NetClock::Duration closeResolution,
  *       CloseTimes const & rawCloseTimes,
  *       Mode const & mode);
  *
@@ -259,7 +261,7 @@ checkConsensus(
  *     // function.
  *     void onForceAccept(Result const & result,
  *       RCLCxLedger const & prevLedger,
- *       NetClock::duration closeResolution,
+ *       NetClock::Duration closeResolution,
  *       CloseTimes const & rawCloseTimes,
  *       Mode const & mode);
  *
@@ -287,12 +289,12 @@ checkConsensus(
 template <class Adaptor>
 class Consensus
 {
-    using Ledger_t = Adaptor::Ledger_t;
-    using TxSet_t = Adaptor::TxSet_t;
-    using NodeID_t = Adaptor::NodeID_t;
-    using Tx_t = TxSet_t::Tx;
-    using PeerPosition_t = Adaptor::PeerPosition_t;
-    using Proposal_t = ConsensusProposal<NodeID_t, typename Ledger_t::ID, typename TxSet_t::ID>;
+    using LedgerT = Adaptor::LedgerT;
+    using TxSetT = Adaptor::TxSetT;
+    using NodeIDT = Adaptor::NodeIDT;
+    using TxT = TxSetT::Tx;
+    using PeerPositionT = Adaptor::PeerPositionT;
+    using ProposalT = ConsensusProposal<NodeIDT, typename LedgerT::ID, typename TxSetT::ID>;
 
     using Result = ConsensusResult<Adaptor>;
 
@@ -324,7 +326,7 @@ public:
     /**
      * Clock type for measuring time within the consensus code
      */
-    using clock_type = beast::AbstractClock<std::chrono::steady_clock>;
+    using ClockType = beast::AbstractClock<std::chrono::steady_clock>;
 
     Consensus(Consensus&&) noexcept = default;
 
@@ -335,7 +337,7 @@ public:
      * @param adaptor The instance of the adaptor class
      * @param j The journal to log debug output
      */
-    Consensus(clock_type const& clock, Adaptor& adaptor, beast::Journal j);
+    Consensus(ClockType const& clock, Adaptor& adaptor, beast::Journal j);
 
     /**
      * Kick-off the next round of consensus.
@@ -355,10 +357,10 @@ public:
      */
     void
     startRound(
-        NetClock::time_point const& now,
-        Ledger_t::ID const& prevLedgerID,
-        Ledger_t prevLedger,
-        hash_set<NodeID_t> const& nowUntrusted,
+        NetClock::TimePoint const& now,
+        LedgerT::ID const& prevLedgerID,
+        LedgerT prevLedger,
+        HashSet<NodeIDT> const& nowUntrusted,
         bool proposing,
         std::unique_ptr<std::stringstream> const& clog = {});
 
@@ -370,7 +372,7 @@ public:
      * @return Whether we should do delayed relay of this proposal.
      */
     bool
-    peerProposal(NetClock::time_point const& now, PeerPosition_t const& newProposal);
+    peerProposal(NetClock::TimePoint const& now, PeerPositionT const& newProposal);
 
     /**
      * Call periodically to drive consensus forward.
@@ -379,9 +381,7 @@ public:
      * @param clog log object to which to append
      */
     void
-    timerEntry(
-        NetClock::time_point const& now,
-        std::unique_ptr<std::stringstream> const& clog = {});
+    timerEntry(NetClock::TimePoint const& now, std::unique_ptr<std::stringstream> const& clog = {});
 
     /**
      * Process a transaction set acquired from the network
@@ -390,7 +390,7 @@ public:
      * @param txSet the transaction set
      */
     void
-    gotTxSet(NetClock::time_point const& now, TxSet_t const& txSet);
+    gotTxSet(NetClock::TimePoint const& now, TxSetT const& txSet);
 
     /**
      * Simulate the consensus process without any network traffic.
@@ -411,7 +411,7 @@ public:
      */
     void
     simulate(
-        NetClock::time_point const& now,
+        NetClock::TimePoint const& now,
         std::optional<std::chrono::milliseconds> consensusDelay);
 
     /**
@@ -422,7 +422,7 @@ public:
      *
      * @return ID of previous ledger
      */
-    Ledger_t::ID
+    LedgerT::ID
     prevLedgerID() const
     {
         return prevLedgerID_;
@@ -446,17 +446,33 @@ public:
     getJson(bool full) const;
 
 private:
+    /**
+     * Log why a round failed and the full consensus state, at error level.
+     *
+     * Each call logs the reason and a short summary. The first call in a
+     * round also logs the full state: a summary, then each peer position,
+     * acquired set and dispute on its own line, all starting with "Consensus
+     * state for ledger", so the log's per-message size limit does not cut
+     * off the per-validator votes. A round without close-time consensus can
+     * fail again on each timer tick, and the full state is too large to log
+     * each time.
+     *
+     * @param reason Why the round failed, such as "Consensus expired".
+     */
+    void
+    logRoundFailure(std::string const& reason);
+
     void
     startRoundInternal(
-        NetClock::time_point const& now,
-        Ledger_t::ID const& prevLedgerID,
-        Ledger_t const& prevLedger,
+        NetClock::TimePoint const& now,
+        LedgerT::ID const& prevLedgerID,
+        LedgerT const& prevLedger,
         ConsensusMode mode,
         std::unique_ptr<std::stringstream> const& clog);
 
     // Change our view of the previous ledger
     void
-    handleWrongLedger(Ledger_t::ID const& lgrId, std::unique_ptr<std::stringstream> const& clog);
+    handleWrongLedger(LedgerT::ID const& lgrId, std::unique_ptr<std::stringstream> const& clog);
 
     /**
      * Check if our previous ledger matches the network's.
@@ -478,7 +494,7 @@ private:
      * Handle a replayed or a new peer proposal.
      */
     bool
-    peerProposalInternal(NetClock::time_point const& now, PeerPosition_t const& newProposal);
+    peerProposalInternal(NetClock::TimePoint const& now, PeerPositionT const& newProposal);
 
     /**
      * Handle pre-close phase.
@@ -541,12 +557,12 @@ private:
 
     // Create disputes between our position and the provided one.
     void
-    createDisputes(TxSet_t const& o, std::unique_ptr<std::stringstream> const& clog = {});
+    createDisputes(TxSetT const& o, std::unique_ptr<std::stringstream> const& clog = {});
 
     // Update our disputes given that this node has adopted a new position.
     // Will call createDisputes as needed.
     void
-    updateDisputes(NodeID_t const& node, TxSet_t const& other);
+    updateDisputes(NodeIDT const& node, TxSetT const& other);
 
     // Revoke our outstanding proposal, if any, and cease proposing
     // until this round ends.
@@ -554,8 +570,8 @@ private:
     leaveConsensus(std::unique_ptr<std::stringstream> const& clog);
 
     // The rounded or effective close time estimate from a proposer
-    [[nodiscard]] NetClock::time_point
-    asCloseTime(NetClock::time_point raw) const;
+    [[nodiscard]] NetClock::TimePoint
+    asCloseTime(NetClock::TimePoint raw) const;
 
 private:
     Adaptor& adaptor_;
@@ -564,8 +580,9 @@ private:
     MonitoredMode mode_{ConsensusMode::Observing};
     bool firstRound_ = true;
     bool haveCloseTimeConsensus_ = false;
+    bool loggedFullState_ = false;
 
-    clock_type const& clock_;
+    ClockType const& clock_;
 
     // How long the consensus convergence has taken, expressed as
     // a percentage of the time that we expected it to take.
@@ -574,7 +591,7 @@ private:
     // How long has this round been open
     ConsensusTimer openTime_;
 
-    NetClock::duration closeResolution_ = kLedgerDefaultTimeResolution;
+    NetClock::Duration closeResolution_ = kLedgerDefaultTimeResolution;
 
     ConsensusParms::AvalancheState closeTimeAvalancheState_ = ConsensusParms::AvalancheState::Init;
 
@@ -586,19 +603,19 @@ private:
 
     // The current network adjusted time.  This is the network time the
     // ledger would close if it closed now
-    NetClock::time_point now_;
-    NetClock::time_point prevCloseTime_;
+    NetClock::TimePoint now_;
+    NetClock::TimePoint prevCloseTime_;
 
     //-------------------------------------------------------------------------
     // Non-peer (self) consensus data
 
     // Last validated ledger ID provided to consensus
-    Ledger_t::ID prevLedgerID_;
+    LedgerT::ID prevLedgerID_;
     // Last validated ledger seen by consensus
-    Ledger_t previousLedger_;
+    LedgerT previousLedger_;
 
     // Transaction Sets, indexed by hash of transaction tree
-    hash_map<typename TxSet_t::ID, TxSet_t const> acquired_;
+    HashMap<typename TxSetT::ID, TxSetT const> acquired_;
 
     std::optional<Result> result_;
     ConsensusCloseTimes rawCloseTimes_;
@@ -614,24 +631,24 @@ private:
     // Peer related consensus data
 
     // Peer proposed positions for the current round
-    hash_map<NodeID_t, PeerPosition_t> currPeerPositions_;
+    HashMap<NodeIDT, PeerPositionT> currPeerPositions_;
 
     // Recently received peer positions, available when transitioning between
     // ledgers or rounds
-    hash_map<NodeID_t, std::deque<PeerPosition_t>> recentPeerPositions_;
+    HashMap<NodeIDT, std::deque<PeerPositionT>> recentPeerPositions_;
 
     // The number of proposers who participated in the last consensus round
     std::size_t prevProposers_ = 0;
 
     // nodes that have bowed out of this consensus process
-    hash_set<NodeID_t> deadNodes_;
+    HashSet<NodeIDT> deadNodes_;
 
     // Journal for debugging
     beast::Journal const j_;
 };
 
 template <class Adaptor>
-Consensus<Adaptor>::Consensus(clock_type const& clock, Adaptor& adaptor, beast::Journal journal)
+Consensus<Adaptor>::Consensus(ClockType const& clock, Adaptor& adaptor, beast::Journal journal)
     : adaptor_(adaptor), clock_(clock), j_{journal}
 {
     JLOG(j_.debug()) << "Creating consensus object";
@@ -640,10 +657,10 @@ Consensus<Adaptor>::Consensus(clock_type const& clock, Adaptor& adaptor, beast::
 template <class Adaptor>
 void
 Consensus<Adaptor>::startRound(
-    NetClock::time_point const& now,
-    Ledger_t::ID const& prevLedgerID,
-    Ledger_t prevLedger,
-    hash_set<NodeID_t> const& nowUntrusted,
+    NetClock::TimePoint const& now,
+    LedgerT::ID const& prevLedgerID,
+    LedgerT prevLedger,
+    HashSet<NodeIDT> const& nowUntrusted,
     bool proposing,
     std::unique_ptr<std::stringstream> const& clog)
 {
@@ -659,7 +676,7 @@ Consensus<Adaptor>::startRound(
         prevCloseTime_ = rawCloseTimes_.self;
     }
 
-    for (NodeID_t const& n : nowUntrusted)
+    for (NodeIDT const& n : nowUntrusted)
         recentPeerPositions_.erase(n);
 
     ConsensusMode startMode = proposing ? ConsensusMode::Proposing : ConsensusMode::Observing;
@@ -685,9 +702,9 @@ Consensus<Adaptor>::startRound(
 template <class Adaptor>
 void
 Consensus<Adaptor>::startRoundInternal(
-    NetClock::time_point const& now,
-    Ledger_t::ID const& prevLedgerID,
-    Ledger_t const& prevLedger,
+    NetClock::TimePoint const& now,
+    LedgerT::ID const& prevLedgerID,
+    LedgerT const& prevLedger,
     ConsensusMode mode,
     std::unique_ptr<std::stringstream> const& clog)
 {
@@ -704,6 +721,7 @@ Consensus<Adaptor>::startRoundInternal(
     convergePercent_ = 0;
     closeTimeAvalancheState_ = ConsensusParms::AvalancheState::Init;
     haveCloseTimeConsensus_ = false;
+    loggedFullState_ = false;
     openTime_.reset(clock_.now());
     currPeerPositions_.clear();
     acquired_.clear();
@@ -714,7 +732,7 @@ Consensus<Adaptor>::startRoundInternal(
     closeResolution_ = getNextLedgerTimeResolution(
         previousLedger_.closeTimeResolution(),
         previousLedger_.closeAgree(),
-        previousLedger_.seq() + typename Ledger_t::Seq{1});
+        previousLedger_.seq() + typename LedgerT::Seq{1});
 
     playbackProposals();
     CLOG(clog) << "number of peer proposals,previous proposers: " << currPeerPositions_.size()
@@ -730,7 +748,7 @@ Consensus<Adaptor>::startRoundInternal(
 
 template <class Adaptor>
 bool
-Consensus<Adaptor>::peerProposal(NetClock::time_point const& now, PeerPosition_t const& newPeerPos)
+Consensus<Adaptor>::peerProposal(NetClock::TimePoint const& now, PeerPositionT const& newPeerPos)
 {
     JLOG(j_.debug()) << "PROPOSAL " << newPeerPos.render();
     auto const& peerID = newPeerPos.proposal().nodeID();
@@ -750,8 +768,8 @@ Consensus<Adaptor>::peerProposal(NetClock::time_point const& now, PeerPosition_t
 template <class Adaptor>
 bool
 Consensus<Adaptor>::peerProposalInternal(
-    NetClock::time_point const& now,
-    PeerPosition_t const& newPeerPos)
+    NetClock::TimePoint const& now,
+    PeerPositionT const& newPeerPos)
 {
     // Nothing to do for now if we are currently working on a ledger
     if (phase_ == ConsensusPhase::Accepted)
@@ -778,7 +796,7 @@ Consensus<Adaptor>::peerProposalInternal(
 
     {
         // update current position
-        auto peerPosIt = currPeerPositions_.find(peerID);
+        auto const peerPosIt = currPeerPositions_.find(peerID);
 
         if (peerPosIt != currPeerPositions_.end())
         {
@@ -852,7 +870,7 @@ Consensus<Adaptor>::peerProposalInternal(
 template <class Adaptor>
 void
 Consensus<Adaptor>::timerEntry(
-    NetClock::time_point const& now,
+    NetClock::TimePoint const& now,
     std::unique_ptr<std::stringstream> const& clog)
 {
     CLOG(clog) << "Consensus<Adaptor>::timerEntry. ";
@@ -888,7 +906,7 @@ Consensus<Adaptor>::timerEntry(
 
 template <class Adaptor>
 void
-Consensus<Adaptor>::gotTxSet(NetClock::time_point const& now, TxSet_t const& txSet)
+Consensus<Adaptor>::gotTxSet(NetClock::TimePoint const& now, TxSetT const& txSet)
 {
     // Nothing to do if we've finished work on a ledger
     if (phase_ == ConsensusPhase::Accepted)
@@ -934,7 +952,7 @@ Consensus<Adaptor>::gotTxSet(NetClock::time_point const& now, TxSet_t const& txS
 template <class Adaptor>
 void
 Consensus<Adaptor>::simulate(
-    NetClock::time_point const& now,
+    NetClock::TimePoint const& now,
     std::optional<std::chrono::milliseconds> consensusDelay)
 {
     using namespace std::chrono_literals;
@@ -1048,11 +1066,52 @@ Consensus<Adaptor>::getJson(bool full) const
     return ret;
 }
 
+template <class Adaptor>
+void
+Consensus<Adaptor>::logRoundFailure(std::string const& reason)
+{
+    using std::to_string;
+
+    auto const seq = to_string(static_cast<std::uint32_t>(previousLedger_.seq()) + 1);
+    JLOG(j_.error()) << reason << " for ledger " << seq << ". " << json::Compact{getJson(false)};
+
+    if (std::exchange(loggedFullState_, true))
+        return;
+
+    auto const header = "Consensus state for ledger " + seq;
+
+    // One line per entry: with hundreds of disputes, the whole state is far
+    // over the log's 12 KB per-message limit.
+    auto summary = getJson(true);
+    summary.removeMember("peer_positions");
+    summary.removeMember("acquired");
+    summary.removeMember("disputes");
+    JLOG(j_.error()) << header << " summary " << json::Compact{std::move(summary)};
+
+    for (auto const& [nodeId, peerPos] : currPeerPositions_)
+    {
+        JLOG(j_.error()) << header << " peer_position " << to_string(nodeId) << " "
+                         << json::Compact{peerPos.getJson()};
+    }
+
+    for (auto const& at : acquired_)
+        JLOG(j_.error()) << header << " acquired " << to_string(at.first);
+
+    if (result_)
+    {
+        for (auto const& [txId, dispute] : result_->disputes)
+        {
+            JLOG(j_.error()) << header << " dispute " << to_string(txId) << " "
+                             << json::Compact{dispute.getJson()};
+        }
+    }
+}
+
 // Handle a change in the prior ledger during a consensus round
 template <class Adaptor>
 void
 Consensus<Adaptor>::handleWrongLedger(
-    Ledger_t::ID const& lgrId,
+    LedgerT::ID const& lgrId,
     std::unique_ptr<std::stringstream> const& clog)
 {
     CLOG(clog) << "handleWrongLedger. ";
@@ -1109,7 +1168,7 @@ Consensus<Adaptor>::checkLedger(std::unique_ptr<std::stringstream> const& clog)
 {
     CLOG(clog) << "checkLedger. ";
 
-    auto netLgr = adaptor_.getPrevLedger(prevLedgerID_, previousLedger_, mode_.get());
+    auto const netLgr = adaptor_.getPrevLedger(prevLedgerID_, previousLedger_, mode_.get());
     CLOG(clog) << "network ledgerid " << netLgr << ",  "
                << "previous ledger " << prevLedgerID_ << ". ";
 
@@ -1158,8 +1217,8 @@ Consensus<Adaptor>::phaseOpen(std::unique_ptr<std::stringstream> const& clog)
 
     // it is shortly before ledger close time
     bool const anyTransactions = adaptor_.hasOpenTransactions();
-    auto proposersClosed = currPeerPositions_.size();
-    auto proposersValidated = adaptor_.proposersValidated(prevLedgerID_);
+    auto const proposersClosed = currPeerPositions_.size();
+    auto const proposersValidated = adaptor_.proposersValidated(prevLedgerID_);
 
     openTime_.tick(clock_.now());
 
@@ -1229,10 +1288,10 @@ Consensus<Adaptor>::shouldPause(std::unique_ptr<std::stringstream> const& clog) 
     auto const& parms = adaptor_.parms();
     std::uint32_t const ahead(
         previousLedger_.seq() - std::min(adaptor_.getValidLedgerIndex(), previousLedger_.seq()));
-    auto [quorum, trustedKeys] = adaptor_.getQuorumKeys();
-    std::size_t const totalValidators = trustedKeys.size();
-    std::size_t const laggards = adaptor_.laggards(previousLedger_.seq(), trustedKeys);
-    std::size_t const offline = trustedKeys.size();
+    auto [quorum, trustedNodes] = adaptor_.getQuorumKeys();
+    std::size_t const totalValidators = trustedNodes.size();
+    std::size_t const laggards = adaptor_.getLaggards(previousLedger_.seq(), trustedNodes);
+    std::size_t const offline = trustedNodes.size();
 
     std::stringstream vars;
     vars << " consensuslog (working seq: " << previousLedger_.seq() << ", "
@@ -1300,7 +1359,7 @@ Consensus<Adaptor>::shouldPause(std::unique_ptr<std::stringstream> const& clog) 
      */
     std::size_t const phase = (ahead - 1) % (kMaxPausePhase + 1);
 
-    // validators that remain after the laggards() function are considered
+    // validators that remain after the getLaggards() function are considered
     // offline, and should be considered as laggards for purposes of
     // evaluating whether the threshold for non-laggards has been reached.
     switch (phase)
@@ -1452,7 +1511,7 @@ Consensus<Adaptor>::closeLedger(std::unique_ptr<std::stringstream> const& clog)
  * How many of the participants must agree to reach a given threshold?
  *
  * Note that the number may not precisely yield the requested percentage.
- * For example, with with size = 5 and percent = 70, we return 3, but
+ * For example, with size = 5 and percent = 70, we return 3, but
  * 3 out of 5 works out to 60%. There are no security implications to
  * this.
  *
@@ -1485,16 +1544,16 @@ Consensus<Adaptor>::updateOurPositions(std::unique_ptr<std::stringstream> const&
                << to_string(ourCutoff) << ". ";
 
     // Verify freshness of peer positions and compute close times
-    std::map<NetClock::time_point, int> closeTimeVotes;
+    std::map<NetClock::TimePoint, int> closeTimeVotes;
     {
         auto it = currPeerPositions_.begin();
         while (it != currPeerPositions_.end())
         {
-            Proposal_t const& peerProp = it->second.proposal();
+            ProposalT const& peerProp = it->second.proposal();
             if (peerProp.isStale(peerCutoff))
             {
                 // peer's proposal is stale, so remove it
-                NodeID_t const& peerID = peerProp.nodeID();
+                NodeIDT const& peerID = peerProp.nodeID();
                 JLOG(j_.warn()) << "Removing stale proposal from " << peerID;
                 for (auto& dt : result_->disputes)
                     dt.second.unVote(peerID);
@@ -1510,11 +1569,11 @@ Consensus<Adaptor>::updateOurPositions(std::unique_ptr<std::stringstream> const&
     }
 
     // This will stay unseated unless there are any changes
-    std::optional<TxSet_t> ourNewSet;
+    std::optional<TxSetT> ourNewSet;
 
     // Update votes on disputed transactions
     {
-        std::optional<typename TxSet_t::MutableTxSet> mutableSet;
+        std::optional<typename TxSetT::MutableTxSet> mutableSet;
         for (auto& [txId, dispute] : result_->disputes)
         {
             // Because the threshold for inclusion increases,
@@ -1542,7 +1601,7 @@ Consensus<Adaptor>::updateOurPositions(std::unique_ptr<std::stringstream> const&
             ourNewSet.emplace(std::move(*mutableSet));
     }
 
-    NetClock::time_point consensusCloseTime = {};
+    NetClock::TimePoint consensusCloseTime = {};
     haveCloseTimeConsensus_ = false;
 
     if (currPeerPositions_.empty())
@@ -1579,7 +1638,14 @@ Consensus<Adaptor>::updateOurPositions(std::unique_ptr<std::stringstream> const&
         JLOG(j_.info()) << ss.str();
         CLOG(clog) << ss.str();
 
-        for (auto const& [t, v] : closeTimeVotes)
+        // Walk the votes highest-time first so that, among close times tied
+        // for the most votes, the earliest wins. Walking lowest-time first
+        // would break ties toward the later time, and a peer that reports a
+        // far-future close time could then win a tie when the honest vote is
+        // thin. A too-early winner is bounded below by the prior ledger's close
+        // time. Only the tie-break changes; the bin with the most votes still
+        // wins.
+        for (auto const& [t, v] : std::views::reverse(closeTimeVotes))
         {
             JLOG(j_.debug()) << "CCTime: seq "
                              << static_cast<std::uint32_t>(previousLedger_.seq()) + 1 << ": "
@@ -1638,7 +1704,7 @@ Consensus<Adaptor>::updateOurPositions(std::unique_ptr<std::stringstream> const&
 
             for (auto const& [nodeId, peerPos] : currPeerPositions_)
             {
-                Proposal_t const& p = peerPos.proposal();
+                ProposalT const& p = peerPos.proposal();
                 if (p.position() == newID)
                     updateDisputes(nodeId, result_->txns);
             }
@@ -1662,12 +1728,12 @@ Consensus<Adaptor>::haveConsensus(std::unique_ptr<std::stringstream> const& clog
     // CHECKME: should possibly count unacquired TX sets as disagreeing
     int agree = 0, disagree = 0;
 
-    auto ourPosition = result_->position.position();
+    auto const ourPosition = result_->position.position();
 
     // Count number of agreements/disagreements with our position
     for (auto const& [nodeId, peerPos] : currPeerPositions_)
     {
-        Proposal_t const& peerProp = peerPos.proposal();
+        ProposalT const& peerProp = peerPos.proposal();
         if (peerProp.position() == ourPosition)
         {
             ++agree;
@@ -1679,7 +1745,7 @@ Consensus<Adaptor>::haveConsensus(std::unique_ptr<std::stringstream> const& clog
             ++disagree;
         }
     }
-    auto currentFinished = adaptor_.proposersFinished(previousLedger_, prevLedgerID_);
+    auto const currentFinished = adaptor_.proposersFinished(previousLedger_, prevLedgerID_);
 
     JLOG(j_.debug()) << "Checking for TX consensus: agree=" << agree << ", disagree=" << disagree;
 
@@ -1743,18 +1809,16 @@ Consensus<Adaptor>::haveConsensus(std::unique_ptr<std::stringstream> const& clog
             CLOG(clog) << ss.str() << ". ";
             return false;
         }
-        ss << "Consensus expired. " << json::Compact{getJson(true)};
-        JLOG(j_.error()) << ss.str();
-        CLOG(clog) << ss.str() << ". ";
+        logRoundFailure("Consensus expired");
+        CLOG(clog) << "Consensus expired. " << json::Compact{getJson(false)} << ". ";
         leaveConsensus(clog);
     }
     // There is consensus, but we need to track if the network moved on
     // without us.
     if (result_->state == ConsensusState::MovedOn)
     {
-        JLOG(j_.error()) << "Unable to reach consensus";
-        JLOG(j_.error()) << json::Compact{getJson(true)};
-        CLOG(clog) << "Unable to reach consensus " << json::Compact{getJson(true)} << ". ";
+        logRoundFailure("Unable to reach consensus");
+        CLOG(clog) << "Unable to reach consensus " << json::Compact{getJson(false)} << ". ";
     }
 
     CLOG(clog) << "Consensus has been reached. ";
@@ -1782,7 +1846,7 @@ Consensus<Adaptor>::leaveConsensus(std::unique_ptr<std::stringstream> const& clo
 
 template <class Adaptor>
 void
-Consensus<Adaptor>::createDisputes(TxSet_t const& o, std::unique_ptr<std::stringstream> const& clog)
+Consensus<Adaptor>::createDisputes(TxSetT const& o, std::unique_ptr<std::stringstream> const& clog)
 {
     // Cannot create disputes without our stance
     XRPL_ASSERT(result_, "xrpl::Consensus::createDisputes : result is set");
@@ -1805,7 +1869,7 @@ Consensus<Adaptor>::createDisputes(TxSet_t const& o, std::unique_ptr<std::string
                << ". ";
     JLOG(j_.debug()) << "createDisputes " << result_->txns.id() << " to " << o.id();
 
-    auto differences = result_->txns.compare(o);
+    auto const differences = result_->txns.compare(o);
 
     int dc = 0;
 
@@ -1818,24 +1882,25 @@ Consensus<Adaptor>::createDisputes(TxSet_t const& o, std::unique_ptr<std::string
                 (!inThisSet && !result_->txns.find(txId) && o.find(txId)),
             "xrpl::Consensus::createDisputes : has disputed transactions");
 
-        Tx_t const tx = inThisSet ? result_->txns.find(txId) : o.find(txId);
-        auto txID = tx.id();
+        TxT const tx = inThisSet ? result_->txns.find(txId) : o.find(txId);
+        auto const txID = tx.id();
 
         if (result_->disputes.find(txID) != result_->disputes.end())
             continue;
 
         JLOG(j_.debug()) << "Transaction " << txID << " is disputed";
 
-        typename Result::Dispute_t dtx{
+        typename Result::DisputeT dtx{
             tx,
             result_->txns.exists(txID),
             std::max(prevProposers_, currPeerPositions_.size()),
-            j_};
+            j_,
+        };
 
         // Update all of the available peer's votes on the disputed transaction
         for (auto const& [nodeId, peerPos] : currPeerPositions_)
         {
-            Proposal_t const& peerProp = peerPos.proposal();
+            ProposalT const& peerProp = peerPos.proposal();
             auto const cit = acquired_.find(peerProp.position());
             if (cit != acquired_.end() && dtx.setVote(nodeId, cit->second.exists(txID)))
                 peerUnchangedCounter_ = 0;
@@ -1851,7 +1916,7 @@ Consensus<Adaptor>::createDisputes(TxSet_t const& o, std::unique_ptr<std::string
 
 template <class Adaptor>
 void
-Consensus<Adaptor>::updateDisputes(NodeID_t const& node, TxSet_t const& other)
+Consensus<Adaptor>::updateDisputes(NodeIDT const& node, TxSetT const& other)
 {
     // Cannot updateDisputes without our stance
     XRPL_ASSERT(result_, "xrpl::Consensus::updateDisputes : result is set");
@@ -1872,8 +1937,8 @@ Consensus<Adaptor>::updateDisputes(NodeID_t const& node, TxSet_t const& other)
 }
 
 template <class Adaptor>
-NetClock::time_point
-Consensus<Adaptor>::asCloseTime(NetClock::time_point raw) const
+NetClock::TimePoint
+Consensus<Adaptor>::asCloseTime(NetClock::TimePoint raw) const
 {
     return roundCloseTime(raw, closeResolution_);
 }

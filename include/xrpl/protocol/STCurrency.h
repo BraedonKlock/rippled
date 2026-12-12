@@ -18,7 +18,7 @@ private:
     Currency currency_;
 
 public:
-    using value_type = Currency;
+    using ValueType = Currency;
 
     STCurrency() = default;
 
@@ -91,12 +91,6 @@ inline bool
 operator==(STCurrency const& lhs, STCurrency const& rhs)
 {
     return lhs.currency() == rhs.currency();
-}
-
-inline bool
-operator!=(STCurrency const& lhs, STCurrency const& rhs)
-{
-    return !operator==(lhs, rhs);
 }
 
 inline bool

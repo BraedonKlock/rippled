@@ -17,7 +17,6 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
-#include <xrpl/basics/random.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/net/IPAddress.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -45,6 +44,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -55,7 +55,7 @@ namespace xrpl::test {
 using namespace xrpl::test;
 using namespace xrpl::test::jtx;
 
-static uint256
+static UInt256
 ledgerHash(LedgerHeader const& info)
 {
     return xrpl::sha512Half(
@@ -92,11 +92,11 @@ public:
         boost::beast::multi_buffer buffers;
 
         // simulate multi-buffer
-        auto sz = buffer.size() / nbuffers;
+        auto const sz = buffer.size() / nbuffers;
         for (int i = 0; i < nbuffers; i++)
         {
-            auto start = buffer.begin() + sz * i;
-            auto end = i < nbuffers - 1 ? (buffer.begin() + sz * (i + 1)) : buffer.end();
+            auto const start = buffer.begin() + sz * i;
+            auto const end = i < nbuffers - 1 ? (buffer.begin() + sz * (i + 1)) : buffer.end();
             std::vector<std::uint8_t> slice(start, end);
             buffers.commit(
                 boost::asio::buffer_copy(
@@ -116,10 +116,13 @@ public:
 
         BEAST_EXPECT(header->payloadWireSize == buffer.size() - header->headerSize);
 
-        ZeroCopyInputStream stream(buffers.data());
+        // ZeroCopyInputStream keeps iterators into the buffer sequence, so the
+        // sequence must outlive the stream.
+        auto const data = buffers.data();
+        ZeroCopyInputStream stream(data);
         stream.Skip(header->headerSize);
 
-        auto decompressedSize = xrpl::compression::decompress(
+        auto const decompressedSize = xrpl::compression::decompress(
             stream, header->payloadWireSize, decompressed.data(), header->uncompressedSize);
         BEAST_EXPECT(decompressedSize == header->uncompressedSize);
         auto const proto1 = std::make_shared<T>();
@@ -186,7 +189,7 @@ public:
         env.trust(bob["USD"](fund), alice);
         env.close();
 
-        auto toBinary = [this](std::string const& text) {
+        auto const toBinary = [this](std::string const& text) {
             auto blob = strUnHex(text);
             BEAST_EXPECT(blob);
             return std::string{reinterpret_cast<char const*>(blob->data()), blob->size()};
@@ -206,7 +209,6 @@ public:
         auto transaction = std::make_shared<protocol::TMTransaction>();
         transaction->set_rawtransaction(usdTxBlob);
         transaction->set_status(protocol::tsNEW);
-        transaction->set_receivetimestamp(randInt<std::uint64_t>());
         transaction->set_deferred(true);
 
         return transaction;
@@ -218,7 +220,7 @@ public:
         auto getLedger = std::make_shared<protocol::TMGetLedger>();
         getLedger->set_itype(protocol::liTS_CANDIDATE);
         getLedger->set_ltype(protocol::TMLedgerType::ltACCEPTED);
-        uint256 const hash(xrpl::sha512Half(123456789));
+        UInt256 const hash(xrpl::sha512Half(123456789));
         getLedger->set_ledgerhash(hash.begin(), hash.size());
         getLedger->set_ledgerseq(123456789);
         xrpl::SHAMapNodeID const sha(64, hash);
@@ -233,17 +235,17 @@ public:
     buildLedgerData(uint32_t n, Logs& logs)
     {
         auto ledgerData = std::make_shared<protocol::TMLedgerData>();
-        uint256 const hash(xrpl::sha512Half(12356789));
+        UInt256 const hash(xrpl::sha512Half(12356789));
         ledgerData->set_ledgerhash(hash.data(), hash.size());
         ledgerData->set_ledgerseq(123456789);
         ledgerData->set_type(protocol::TMLedgerInfoType::liAS_NODE);
         ledgerData->set_requestcookie(123456789);
         ledgerData->set_error(protocol::TMReplyError::reNO_LEDGER);
         ledgerData->mutable_nodes()->Reserve(n);
-        uint256 parentHash(0);
+        UInt256 parentHash(0);
 
-        NetClock::duration const resolution{10};
-        NetClock::time_point ct{resolution};
+        NetClock::Duration const resolution{10};
+        NetClock::TimePoint ct{resolution};
 
         for (int i = 0; i < n; i++)
         {
@@ -275,48 +277,17 @@ public:
         getObject->set_type(
             protocol::TMGetObjectByHash_ObjectType::TMGetObjectByHash_ObjectType_otTRANSACTION);
         getObject->set_query(true);
-        uint256 hash(xrpl::sha512Half(123456789));
+        UInt256 hash(xrpl::sha512Half(123456789));
         getObject->set_ledgerhash(hash.data(), hash.size());
-        getObject->set_fat(true);
         for (int i = 0; i < 100; i++)
         {
-            uint256 hash(xrpl::sha512Half(i));
+            UInt256 hash(xrpl::sha512Half(i));
             auto object = getObject->add_objects();
             object->set_hash(hash.data(), hash.size());
-            xrpl::SHAMapNodeID const sha(64, hash);
-            object->set_nodeid(sha.getRawString());
-            object->set_index("");
             object->set_data("");
             object->set_ledgerseq(i);
         }
         return getObject;
-    }
-
-    static std::shared_ptr<protocol::TMValidatorList>
-    buildValidatorList()
-    {
-        auto list = std::make_shared<protocol::TMValidatorList>();
-
-        auto master = randomKeyPair(KeyType::Ed25519);
-        auto signing = randomKeyPair(KeyType::Ed25519);
-        STObject st(sfGeneric);
-        st[sfSequence] = 0;
-        st[sfPublicKey] = std::get<0>(master);
-        st[sfSigningPubKey] = std::get<0>(signing);
-        st[sfDomain] = makeSlice(std::string("example.com"));
-        sign(st, HashPrefix::Manifest, KeyType::Ed25519, std::get<1>(master), sfMasterSignature);
-        sign(st, HashPrefix::Manifest, KeyType::Ed25519, std::get<1>(signing));
-        Serializer s;
-        st.add(s);
-        list->set_manifest(s.data(), s.size());
-        list->set_version(3);
-        STObject const signature(sfSignature);
-        xrpl::sign(st, HashPrefix::Manifest, KeyType::Ed25519, std::get<1>(signing));
-        Serializer s1;
-        st.add(s1);
-        list->set_signature(s1.data(), s1.size());
-        list->set_blob(strHex(s.slice()));
-        return list;
     }
 
     static std::shared_ptr<protocol::TMValidatorListCollection>
@@ -350,7 +321,7 @@ public:
     void
     testProtocol()
     {
-        auto thresh = beast::Severity::Info;
+        auto const thresh = beast::Severity::Info;
         auto logs = std::make_unique<Logs>(thresh);
 
         protocol::TMManifests const manifests;
@@ -359,7 +330,6 @@ public:
         protocol::TMGetLedger const getLedger;
         protocol::TMLedgerData const ledgerData;
         protocol::TMGetObjectByHash const getObject;
-        protocol::TMValidatorList const validatorList;
         protocol::TMValidatorListCollection const validatorListCollection;
 
         // 4.5KB
@@ -386,8 +356,6 @@ public:
         doTest(buildLedgerData(500000, *logs), protocol::mtLEDGER_DATA, 100, "TMLedgerData500000");
         // 7.7KB
         doTest(buildGetObjectByHash(), protocol::mtGET_OBJECTS, 4, "TMGetObjectByHash");
-        // 895B
-        doTest(buildValidatorList(), protocol::mtVALIDATOR_LIST, 4, "TMValidatorList");
         doTest(
             buildValidatorListCollection(),
             protocol::mtVALIDATOR_LIST_COLLECTION,
@@ -412,7 +380,7 @@ public:
             env->app().config().vpReduceRelayBaseSquelchEnable = c.vpReduceRelayBaseSquelchEnable;
             return env;
         };
-        auto handshake = [&](int outboundEnable, int inboundEnable) {
+        auto const handshake = [&](int outboundEnable, int inboundEnable) {
             beast::ip::Address const addr = boost::asio::ip::make_address("172.1.1.100");
 
             auto env = getEnv(outboundEnable);
@@ -422,7 +390,7 @@ public:
                 false,
                 env->app().config().txReduceRelayEnable,
                 env->app().config().vpReduceRelayBaseSquelchEnable);
-            http_request_type httpRequest;
+            HttpRequestType httpRequest;
             httpRequest.version(request.version());
             httpRequest.base() = request.base();
             // feature enabled on the peer's connection only if both sides are
@@ -436,8 +404,8 @@ public:
 
             env.reset();
             env = getEnv(inboundEnable);
-            auto httpResp = xrpl::makeResponse(
-                true, httpRequest, addr, addr, uint256{1}, 1, {1, 0}, env->app());
+            auto const httpResp = xrpl::makeResponse(
+                true, httpRequest, addr, addr, UInt256{1}, 1, {1, 0}, env->app());
             // outbound is enabled if the response's header has the feature
             // enabled and the peer's configuration is enabled
             auto const outboundEnabled =
@@ -450,14 +418,159 @@ public:
         handshake(0, 0);
     }
 
+    template <typename T>
+    void
+    addJunkData(T* victim)
+    {
+        // No TM* message defines these field numbers. They are valid wire field
+        // numbers outside protobuf's reserved 19000-19999 range. Attach both a
+        // small varint field and a large (1000 byte) length-delimited field, so
+        // the test also covers a bulky unknown payload.
+        constexpr int kUnknownVarintField = 2047;
+        constexpr int kUnknownBlobField = 2048;
+
+        victim->mutable_unknown_fields()->AddVarint(kUnknownVarintField, 0xBADC0DE);
+        victim->mutable_unknown_fields()->AddLengthDelimited(
+            kUnknownBlobField, std::string(1000, 'x'));
+
+        BEAST_EXPECT(victim->unknown_fields().field_count() == 2);
+    }
+
+    // Round-trip a message that carries protobuf "unknown fields" (fields
+    // present in the wire data whose field numbers are not part of the
+    // message's .proto schema) through the parser, and confirm
+    // parseMessageContent discards them while leaving every known field intact.
+    // Protobuf retains unknown fields on parse by default, so without the
+    // explicit Clear() in parseMessageContent the injected fields would survive
+    // the round-trip.
+    template <typename T>
+    void
+    doUnknownFieldsTest(
+        std::shared_ptr<T> proto,
+        protocol::MessageType mt,
+        Compressed tryCompressed,
+        std::string const& name,
+        std::function<int(T*)> modifyChildren = nullptr)
+    {
+        testcase("Unknown fields cleared: " + name);
+
+        std::shared_ptr<T const> const original = std::make_shared<T const>(*proto);
+        // No unknown fields to start with
+        BEAST_EXPECT(original->unknown_fields().empty());
+        Message const mOriginal(*original, mt);
+
+        addJunkData(proto.get());
+        auto const numChildren = modifyChildren ? modifyChildren(proto.get()) : 0;
+
+        // Frame the message exactly as it would be written to the wire,
+        // including the header. The unknown fields are part of the serialized
+        // payload.
+        Message m(*proto, mt);
+        auto const& buffer = m.getBuffer(tryCompressed);
+        // Aside from the protobuf overhead, each modification adds at least 1000 bytes of data
+        BEAST_EXPECT(m.getBufferSize() > mOriginal.getBufferSize() + 1000 * (numChildren + 1));
+
+        boost::beast::multi_buffer buffers;
+        buffers.commit(
+            boost::asio::buffer_copy(buffers.prepare(buffer.size()), boost::asio::buffer(buffer)));
+
+        boost::system::error_code ec;
+        auto const header = xrpl::detail::parseMessageHeader(ec, buffers.data(), buffer.size());
+        if (!BEAST_EXPECT(header))
+            return;
+
+        // getBuffer falls back to an uncompressed buffer when compression does
+        // not help. Check the algorithm, so that each case tests the parse path
+        // its name says.
+        // clang-tidy doesn't seem to understand that BEAST_EXPECT is a check
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        BEAST_EXPECT(
+            header->algorithm ==
+            (tryCompressed == Compressed::On ? Algorithm::LZ4 : Algorithm::None));
+
+        // clang-tidy doesn't seem to understand that BEAST_EXPECT is a check
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        auto const parsed = xrpl::detail::parseMessageContent<T>(*header, buffers.data());
+        if (!BEAST_EXPECT(parsed))
+            return;
+
+        // The unknown fields should have been stripped during parsing.
+        // clang-tidy doesn't seem to understand that BEAST_EXPECT is a check
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        auto const& message = *parsed;
+        BEAST_EXPECT(message->unknown_fields().empty());
+        BEAST_EXPECT(message->SerializeAsString() == original->SerializeAsString());
+
+        // Every known field is preserved unchanged. Compare against
+        // the original with its unknown field removed: both serialize to the
+        // same bytes if and only if the known fields survived intact.
+        proto->DiscardUnknownFields();
+        BEAST_EXPECT(proto->SerializeAsString() == original->SerializeAsString());
+    }
+
+    void
+    testUnknownFields()
+    {
+        auto logs = std::make_unique<Logs>(beast::Severity::Info);
+
+        // Uncompressed path (T::ParseFromZeroCopyStream).
+        doUnknownFieldsTest(
+            buildGetLedger(), protocol::mtGET_LEDGER, Compressed::Off, "TMGetLedger");
+
+        doUnknownFieldsTest<protocol::TMEndpoints>(
+            buildEndpoints(10),
+            protocol::mtENDPOINTS,
+            Compressed::Off,
+            "TMEndpoints",
+            [&](protocol::TMEndpoints* endpoints) {
+                auto const num = endpoints->endpoints_v2_size();
+                for (int i = 0; i < num; ++i)
+                {
+                    addJunkData(endpoints->mutable_endpoints_v2(i));
+                }
+                return num;
+            });
+        doUnknownFieldsTest<protocol::TMGetObjectByHash>(
+            buildGetObjectByHash(),
+            protocol::mtGET_OBJECTS,
+            Compressed::Off,
+            "TMGetObjectByHash",
+            [&](protocol::TMGetObjectByHash* getObject) {
+                auto const num = getObject->objects_size();
+                for (int i = 0; i < num; ++i)
+                {
+                    addJunkData(getObject->mutable_objects(i));
+                }
+                return num;
+            });
+
+        // Compressed path (decompress + T::ParseFromArray). A large, repetitive
+        // TMLedgerData is compressible, so requesting Compressed::On exercises
+        // the decompression branch of parseMessageContent.
+        doUnknownFieldsTest<protocol::TMLedgerData>(
+            buildLedgerData(500, *logs),
+            protocol::mtLEDGER_DATA,
+            Compressed::On,
+            "TMLedgerData500 (compressed)",
+            [&](protocol::TMLedgerData* ledgerData) {
+                auto const num = ledgerData->nodes_size();
+                for (int i = 0; i < num; ++i)
+                {
+                    addJunkData(ledgerData->mutable_nodes(i));
+                }
+                return num;
+            });
+    }
+
     void
     run() override
     {
         testProtocol();
         testHandshake();
+        testUnknownFields();
     }
 };
 
-BEAST_DEFINE_TESTSUITE_MANUAL(compression, overlay, xrpl);
+BEAST_DEFINE_TESTSUITE(compression, overlay, xrpl);
 
 }  // namespace xrpl::test

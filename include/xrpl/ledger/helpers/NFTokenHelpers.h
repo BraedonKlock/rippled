@@ -38,7 +38,7 @@ removeTokenOffersWithLimit(
  * Finds the specified token in the owner's token directory.
  */
 std::optional<STObject>
-findToken(ReadView const& view, AccountID const& owner, uint256 const& nftokenID);
+findToken(ReadView const& view, AccountID const& owner, UInt256 const& nftokenID);
 
 /**
  * Finds the token in the owner's token directory.  Returns token and page.
@@ -46,14 +46,14 @@ findToken(ReadView const& view, AccountID const& owner, uint256 const& nftokenID
 struct TokenAndPage
 {
     STObject token;
-    SLE::pointer page;
+    SLE::Pointer page;
 
-    TokenAndPage(STObject token, SLE::pointer page) : token(std::move(token)), page(std::move(page))
+    TokenAndPage(STObject token, SLE::Pointer page) : token(std::move(token)), page(std::move(page))
     {
     }
 };
 std::optional<TokenAndPage>
-findTokenAndPage(ApplyView& view, AccountID const& owner, uint256 const& nftokenID);
+findTokenAndPage(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
 /**
  * Insert the token in the owner's token directory.
@@ -65,10 +65,18 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft);
  * Remove the token from the owner's token directory.
  */
 TER
-removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID);
+removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
 TER
-removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID, SLE::ref page);
+removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID, SLE::Ref page);
+
+/**
+ * Options for deleteTokenOffer().
+ */
+struct DeleteTokenOfferOptions
+{
+    EraseMode eraseMode = EraseMode::Normal;
+};
 
 /**
  * Deletes the given token offer.
@@ -79,9 +87,11 @@ removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID, S
  *     - The owner directory of the account that placed the offer.
  *
  * The offer also consumes one incremental reserve.
+ *
+ * @param options Options for the delete.
  */
 bool
-deleteTokenOffer(ApplyView& view, SLE::ref offer);
+deleteTokenOffer(ApplyView& view, SLE::Ref offer, DeleteTokenOfferOptions options = {});
 
 /**
  * Repairs the links in an NFTokenPage directory.
@@ -92,13 +102,13 @@ bool
 repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner);
 
 bool
-compareTokens(uint256 const& a, uint256 const& b);
+compareTokens(UInt256 const& a, UInt256 const& b);
 
 TER
 changeTokenURI(
     ApplyView& view,
     AccountID const& owner,
-    uint256 const& nftokenID,
+    UInt256 const& nftokenID,
     std::optional<xrpl::Slice> const& uri);
 
 /**
@@ -142,7 +152,7 @@ tokenOfferCreateApply(
     std::optional<AccountID> const& dest,
     std::optional<std::uint32_t> const& expiration,
     SeqProxy seqProxy,
-    uint256 const& nftokenID,
+    UInt256 const& nftokenID,
     XRPAmount const& priorBalance,
     beast::Journal j,
     std::uint32_t txFlags = tfSellNFToken);

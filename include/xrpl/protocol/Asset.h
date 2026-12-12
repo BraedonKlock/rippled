@@ -26,7 +26,7 @@ template <typename T>
         std::is_same_v<T, MPTAmount>)
 struct AmountType
 {
-    using amount_type = T;
+    using Amount = T;
 };
 
 /* Used to check for an asset with either badCurrency()
@@ -51,13 +51,13 @@ badAsset()
 class Asset
 {
 public:
-    using value_type = std::variant<Issue, MPTIssue>;
-    using token_type = std::variant<Currency, MPTID>;
+    using ValueType = std::variant<Issue, MPTIssue>;
+    using TokenType = std::variant<Currency, MPTID>;
     using AmtType =
         std::variant<AmountType<XRPAmount>, AmountType<IOUAmount>, AmountType<MPTAmount>>;
 
 private:
-    value_type issue_;
+    ValueType issue_;
 
 public:
     Asset() = default;
@@ -96,10 +96,10 @@ public:
     [[nodiscard]] std::string
     getText() const;
 
-    [[nodiscard]] constexpr value_type const&
+    [[nodiscard]] constexpr ValueType const&
     value() const;
 
-    [[nodiscard]] constexpr token_type
+    [[nodiscard]] constexpr TokenType
     token() const;
 
     void
@@ -197,18 +197,18 @@ Asset::get()
     return std::get<TIss>(issue_);
 }
 
-constexpr Asset::value_type const&
+constexpr Asset::ValueType const&
 Asset::value() const
 {
     return issue_;
 }
 
-constexpr Asset::token_type
+constexpr Asset::TokenType
 Asset::token() const
 {
     return visit(
-        [&](Issue const& issue) -> Asset::token_type { return issue.currency; },
-        [&](MPTIssue const& issue) -> Asset::token_type { return issue.getMptID(); });
+        [&](Issue const& issue) -> Asset::TokenType { return issue.currency; },
+        [&](MPTIssue const& issue) -> Asset::TokenType { return issue.getMptID(); });
 }
 
 constexpr Asset::AmtType

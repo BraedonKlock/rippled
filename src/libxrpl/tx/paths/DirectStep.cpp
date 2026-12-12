@@ -4,11 +4,13 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/PaymentSandbox.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/AmountConversions.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -158,14 +160,14 @@ public:
     revImp(
         PaymentSandbox& sb,
         ApplyView& afView,
-        boost::container::flat_set<uint256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToRm,
         IOUAmount const& out);
 
     std::pair<IOUAmount, IOUAmount>
     fwdImp(
         PaymentSandbox& sb,
         ApplyView& afView,
-        boost::container::flat_set<uint256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToRm,
         IOUAmount const& in);
 
     std::pair<bool, EitherAmount>
@@ -269,7 +271,7 @@ public:
     // Verify the consistency of the step.  These checks are specific to
     // payments and assume that general checks were already performed.
     [[nodiscard]] TER
-    check(StrandContext const& ctx, SLE::const_ref sleSrc) const;
+    check(StrandContext const& ctx, SLE::ConstRef sleSrc) const;
 
     [[nodiscard]] std::string
     logString() const override
@@ -327,7 +329,7 @@ public:
     // Verify the consistency of the step.  These checks are specific to
     // offer crossing and assume that general checks were already performed.
     static TER
-    check(StrandContext const& ctx, SLE::const_ref sleSrc);
+    check(StrandContext const& ctx, SLE::ConstRef sleSrc);
 
     [[nodiscard]] std::string
     logString() const override
@@ -349,7 +351,7 @@ DirectIPaymentStep::quality(ReadView const& sb, QualityDirection qDir) const
     if (!sle)
         return QUALITY_ONE;
 
-    auto const& field = [&, this]() -> SF_UINT32 const& {
+    auto const& field = [&, this] -> SF_UINT32 const& {
         if (qDir == QualityDirection::In)
         {
             // compute dst quality in
@@ -390,7 +392,26 @@ DirectIOfferCrossingStep::quality(ReadView const&, QualityDirection qDir)
 std::pair<IOUAmount, DebtDirection>
 DirectIPaymentStep::maxFlow(ReadView const& sb, IOUAmount const&) const
 {
-    return maxPaymentFlow(sb);
+    auto const flow = maxPaymentFlow(sb);
+
+    // DirectIPaymentStep::check() runs once, when the strand is built, and only
+    // refuses an unauthorized line that is empty. It allows the step when src_
+    // holds dst_'s IOU, even if dst_ is not authorized, because redeeming needs
+    // no authorization. While the payment flows, that balance can run out, and
+    // the step would then start issuing src_'s own IOU to dst_. A line where
+    // dst_ already holds src_'s IOU passes check() too, and would keep growing.
+    // Either way dst_ would then hold src_'s IOU without authorization, so the
+    // step returns zero and goes dry.
+    // Pseudo-accounts, such as an AMM account, are treated as authorized, as in
+    // requireAuth.
+    if (issues(flow.second) && sb.rules().enabled(fixCleanup3_6_0) &&
+        !isTesSuccess(requireAuth(sb, Issue{currency_, src_}, dst_, AuthType::StrongAuth)) &&
+        !isPseudoAccount(sb, dst_))
+    {
+        return {IOUAmount(beast::kZero), DebtDirection::Issues};
+    }
+
+    return flow;
 }
 
 std::pair<IOUAmount, DebtDirection>
@@ -415,7 +436,7 @@ DirectIOfferCrossingStep::maxFlow(ReadView const& sb, IOUAmount const& desired) 
 }
 
 TER
-DirectIPaymentStep::check(StrandContext const& ctx, SLE::const_ref sleSrc) const
+DirectIPaymentStep::check(StrandContext const& ctx, SLE::ConstRef sleSrc) const
 {
     // Since this is a payment a trust line must be present.  Perform all
     // trust line related checks.
@@ -463,7 +484,7 @@ DirectIPaymentStep::check(StrandContext const& ctx, SLE::const_ref sleSrc) const
 }
 
 TER
-DirectIOfferCrossingStep::check(StrandContext const&, SLE::const_ref)
+DirectIOfferCrossingStep::check(StrandContext const&, SLE::ConstRef)
 {
     // The standard checks are all we can do because any remaining checks
     // require the existence of a trust line.  Offer crossing does not
@@ -503,7 +524,7 @@ std::pair<IOUAmount, IOUAmount>
 DirectStepI<TDerived>::revImp(
     PaymentSandbox& sb,
     ApplyView& /*afView*/,
-    boost::container::flat_set<uint256>& /*ofrsToRm*/,
+    boost::container::flat_set<UInt256>& /*ofrsToRm*/,
     IOUAmount const& out)
 {
     cache_.reset();
@@ -513,7 +534,7 @@ DirectStepI<TDerived>::revImp(
     auto const [srcQOut, dstQIn] = qualities(sb, srcDebtDir, StrandDirection::Reverse);
     XRPL_ASSERT(
         static_cast<TDerived const*>(this)->verifyDstQualityIn(dstQIn),
-        "xrpl::DirectStepI : valid destination quality");
+        "xrpl::DirectStepI::revImp : valid destination quality");
 
     Issue const srcToDstIss(currency_, redeems(srcDebtDir) ? dst_ : src_);
 
@@ -617,7 +638,7 @@ std::pair<IOUAmount, IOUAmount>
 DirectStepI<TDerived>::fwdImp(
     PaymentSandbox& sb,
     ApplyView& /*afView*/,
-    boost::container::flat_set<uint256>& /*ofrsToRm*/,
+    boost::container::flat_set<UInt256>& /*ofrsToRm*/,
     IOUAmount const& in)
 {
     XRPL_ASSERT(cache_, "xrpl::DirectStepI::fwdImp : cache is set");
@@ -701,7 +722,7 @@ DirectStepI<TDerived>::validFwd(PaymentSandbox& sb, ApplyView& afView, EitherAmo
 
     try
     {
-        boost::container::flat_set<uint256> dummy;
+        boost::container::flat_set<UInt256> dummy;
         fwdImp(sb, afView, dummy, in.get<IOUAmount>());  // changes cache
     }
     catch (FlowException const&)
@@ -845,8 +866,14 @@ DirectStepI<TDerived>::check(StrandContext const& ctx) const
     // pure issue/redeem can't be frozen
     if (!(ctx.isLast && ctx.isFirst))
     {
-        auto const ter = checkFreeze(ctx.view, src_, dst_, currency_);
-        if (!isTesSuccess(ter))
+        if (auto const ter = checkFreeze(ctx.view, src_, dst_, currency_); !isTesSuccess(ter))
+            return ter;
+
+        // An LPToken redeemed against its AMM (dst_ is the LPToken issuer on
+        // this hop) cannot move if a pool asset is an MPT that forbids
+        // transfers between these accounts. A no-op unless dst_ is an AMM whose
+        // pool holds such an MPT (so it is implicitly gated by featureMPTokensV2).
+        if (auto const ter = canTransferLPToken(ctx.view, src_, dst_, dst_); !isTesSuccess(ter))
             return ter;
     }
 
@@ -892,6 +919,24 @@ DirectStepI<TDerived>::check(StrandContext const& ctx) const
             JLOG(j_.debug()) << "DirectStepI: loop detected: Index: " << ctx.strandSize << ' '
                              << *this;
             return temBAD_PATH_LOOP;
+        }
+    }
+
+    // As in the offer stream, an unauthorized holder may neither receive the
+    // LPToken from the AMM nor give it back through the AMM.
+    if (ctx.view.rules().enabled(fixCleanup3_5_0))
+    {
+        bool const fromAmm = sleSrc->isFieldPresent(sfAMMID);
+        auto const& holder = fromAmm ? dst_ : src_;
+        auto const& lpTokenIssuer = fromAmm ? src_ : dst_;
+        if (auto const ter =
+                checkLPTokenAuthorization(ctx.view, holder, Issue{currency_, lpTokenIssuer});
+            !isTesSuccess(ter))
+        {
+            JLOG(j_.debug()) << "DirectStepI: cannot move an LPToken for an account not "
+                                "authorized for the AMM's assets. holder: "
+                             << holder;
+            return ter;
         }
     }
 

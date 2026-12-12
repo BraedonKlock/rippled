@@ -1,3 +1,4 @@
+// cspell:words muldivable
 #pragma once
 
 #include <xrpl/basics/safe_cast.h>
@@ -47,8 +48,8 @@ class TenthBipsTag;
 // namespace.
 
 template <class T>
-concept Valid = std::is_class_v<T> && std::is_object_v<typename T::unit_type> &&
-    std::is_object_v<typename T::value_type>;
+concept Valid = std::is_class_v<T> && std::is_object_v<typename T::UnitType> &&
+    std::is_object_v<typename T::ValueType>;
 
 /**
  * `Usable` is checked to ensure that only values with
@@ -60,26 +61,26 @@ concept Valid = std::is_class_v<T> && std::is_object_v<typename T::unit_type> &&
  */
 template <class T>
 concept Usable = Valid<T> &&
-    (std::is_same_v<typename T::unit_type, feelevelTag> ||
-     std::is_same_v<typename T::unit_type, unitlessTag> ||
-     std::is_same_v<typename T::unit_type, dropTag> ||
-     std::is_same_v<typename T::unit_type, BipsTag> ||
-     std::is_same_v<typename T::unit_type, TenthBipsTag>);
+    (std::is_same_v<typename T::UnitType, feelevelTag> ||
+     std::is_same_v<typename T::UnitType, unitlessTag> ||
+     std::is_same_v<typename T::UnitType, dropTag> ||
+     std::is_same_v<typename T::UnitType, BipsTag> ||
+     std::is_same_v<typename T::UnitType, TenthBipsTag>);
 
 template <class Other, class VU>
 concept Compatible =
-    Valid<VU> && std::is_arithmetic_v<Other> && std::is_arithmetic_v<typename VU::value_type> &&
-    std::is_convertible_v<Other, typename VU::value_type>;
+    Valid<VU> && std::is_arithmetic_v<Other> && std::is_arithmetic_v<typename VU::ValueType> &&
+    std::is_convertible_v<Other, typename VU::ValueType>;
 
 template <class T>
 concept Integral = std::is_integral_v<T>;
 
 template <class VU>
-concept IntegralValue = Integral<typename VU::value_type>;
+concept IntegralValue = Integral<typename VU::ValueType>;
 
 template <class VU1, class VU2>
 concept CastableValue = IntegralValue<VU1> && IntegralValue<VU2> &&
-    std::is_same_v<typename VU1::unit_type, typename VU2::unit_type>;
+    std::is_same_v<typename VU1::UnitType, typename VU2::UnitType>;
 
 template <class UnitTag, class T>
 class ValueUnit : private boost::totally_ordered<ValueUnit<UnitTag, T>>,
@@ -90,11 +91,11 @@ class ValueUnit : private boost::totally_ordered<ValueUnit<UnitTag, T>>,
                   private boost::unit_steppable<ValueUnit<UnitTag, T>>
 {
 public:
-    using unit_type = UnitTag;
-    using value_type = T;
+    using UnitType = UnitTag;
+    using ValueType = T;
 
 private:
-    value_type value_;
+    ValueType value_;
 
 public:
     ValueUnit() = default;
@@ -113,12 +114,12 @@ public:
         return *this;
     }
 
-    constexpr explicit ValueUnit(value_type value) : value_(value)
+    constexpr explicit ValueUnit(ValueType value) : value_(value)
     {
     }
 
     constexpr ValueUnit&
-    operator=(value_type value)
+    operator=(ValueType value)
     {
         value_ = value;
         return *this;
@@ -130,33 +131,33 @@ public:
      * implicitly
      */
     template <Compatible<ValueUnit> Other>
-    constexpr ValueUnit(ValueUnit<unit_type, Other> const& value)
-        requires SafeToCast<Other, value_type>
-        : ValueUnit(safeCast<value_type>(value.value()))
+    constexpr ValueUnit(ValueUnit<UnitType, Other> const& value)
+        requires SafeToCast<Other, ValueType>
+        : ValueUnit(safeCast<ValueType>(value.value()))
     {
     }
 
     constexpr ValueUnit
-    operator+(value_type const& rhs) const
+    operator+(ValueType const& rhs) const
     {
         return ValueUnit{value_ + rhs};
     }
 
     friend constexpr ValueUnit
-    operator+(value_type lhs, ValueUnit const& rhs)
+    operator+(ValueType lhs, ValueUnit const& rhs)
     {
         // addition is commutative
         return rhs + lhs;
     }
 
     constexpr ValueUnit
-    operator-(value_type const& rhs) const
+    operator-(ValueType const& rhs) const
     {
         return ValueUnit{value_ - rhs};
     }
 
     friend constexpr ValueUnit
-    operator-(value_type lhs, ValueUnit const& rhs)
+    operator-(ValueType lhs, ValueUnit const& rhs)
     {
         // subtraction is NOT commutative, but (lhs + (-rhs)) is addition, which
         // is
@@ -164,19 +165,19 @@ public:
     }
 
     constexpr ValueUnit
-    operator*(value_type const& rhs) const
+    operator*(ValueType const& rhs) const
     {
         return ValueUnit{value_ * rhs};
     }
 
     friend constexpr ValueUnit
-    operator*(value_type lhs, ValueUnit const& rhs)
+    operator*(ValueType lhs, ValueUnit const& rhs)
     {
         // multiplication is commutative
         return rhs * lhs;
     }
 
-    constexpr value_type
+    constexpr ValueType
     operator/(ValueUnit const& rhs) const
     {
         return value_ / rhs.value_;
@@ -211,22 +212,22 @@ public:
     }
 
     ValueUnit&
-    operator*=(value_type const& rhs)
+    operator*=(ValueType const& rhs)
     {
         value_ *= rhs;
         return *this;
     }
 
     ValueUnit&
-    operator/=(value_type const& rhs)
+    operator/=(ValueType const& rhs)
     {
         value_ /= rhs;
         return *this;
     }
 
-    template <Integral Transparent = value_type>
+    template <Integral Transparent = ValueType>
     ValueUnit&
-    operator%=(value_type const& rhs)
+    operator%=(ValueType const& rhs)
     {
         value_ %= rhs;
         return *this;
@@ -247,22 +248,15 @@ public:
 
     template <Compatible<ValueUnit> Other>
     constexpr bool
-    operator==(ValueUnit<unit_type, Other> const& other) const
+    operator==(ValueUnit<UnitType, Other> const& other) const
     {
         return value_ == other.value();
     }
 
     constexpr bool
-    operator==(value_type other) const
+    operator==(ValueType other) const
     {
         return value_ == other;
-    }
-
-    template <Compatible<ValueUnit> Other>
-    constexpr bool
-    operator!=(ValueUnit<unit_type, Other> const& other) const
-    {
-        return !operator==(other);
     }
 
     constexpr bool
@@ -295,7 +289,7 @@ public:
      * Returns the number of drops
      */
     // TODO: Move this to a new class, maybe with the old "TaggedFee" name
-    [[nodiscard]] constexpr value_type
+    [[nodiscard]] constexpr ValueType
     fee() const
     {
         return value_;
@@ -303,7 +297,7 @@ public:
 
     template <class Other>
     [[nodiscard]] constexpr double
-    decimalFromReference(ValueUnit<unit_type, Other> reference) const
+    decimalFromReference(ValueUnit<UnitType, Other> reference) const
     {
         return static_cast<double>(value_) / reference.value();
     }
@@ -316,19 +310,18 @@ public:
     jsonClipped() const
         requires Usable<ValueUnit>
     {
-        if constexpr (std::is_integral_v<value_type>)
+        if constexpr (std::is_integral_v<ValueType>)
         {
-            using jsontype =
-                std::conditional_t<std::is_signed_v<value_type>, json::Int, json::UInt>;
+            using JsonType = std::conditional_t<std::is_signed_v<ValueType>, json::Int, json::UInt>;
 
-            constexpr auto kMin = std::numeric_limits<jsontype>::min();
-            constexpr auto kMax = std::numeric_limits<jsontype>::max();
+            constexpr auto kMin = std::numeric_limits<JsonType>::min();
+            constexpr auto kMax = std::numeric_limits<JsonType>::max();
 
             if (value_ < kMin)
                 return kMin;
             if (value_ > kMax)
                 return kMax;
-            return static_cast<jsontype>(value_);
+            return static_cast<JsonType>(value_);
         }
         else
         {
@@ -341,7 +334,7 @@ public:
      * function unless the type has been abstracted away,
      * e.g. in a templated function.
      */
-    [[nodiscard]] constexpr value_type
+    [[nodiscard]] constexpr ValueType
     value() const
     {
         return value_;
@@ -372,16 +365,16 @@ to_string(ValueUnit<UnitTag, T> const& amount)
 
 template <class Source>
 concept muldivSource =
-    Valid<Source> && std::is_convertible_v<typename Source::value_type, std::uint64_t>;
+    Valid<Source> && std::is_convertible_v<typename Source::ValueType, std::uint64_t>;
 
 template <class Dest>
 concept muldivDest = muldivSource<Dest> &&  // Dest is also a source
-    std::is_convertible_v<std::uint64_t, typename Dest::value_type> &&
-    sizeof(typename Dest::value_type) >= sizeof(std::uint64_t);
+    std::is_convertible_v<std::uint64_t, typename Dest::ValueType> &&
+    sizeof(typename Dest::ValueType) >= sizeof(std::uint64_t);
 
 template <class Source2, class Source1>
 concept muldivSources = muldivSource<Source1> && muldivSource<Source2> &&
-    std::is_same_v<typename Source1::unit_type, typename Source2::unit_type>;
+    std::is_same_v<typename Source1::UnitType, typename Source2::UnitType>;
 
 template <class Dest, class Source1, class Source2>
 concept muldivable = muldivSources<Source1, Source2> && muldivDest<Dest>;
@@ -389,7 +382,7 @@ concept muldivable = muldivSources<Source1, Source2> && muldivDest<Dest>;
 
 template <class Dest, class Source1, class Source2>
 concept muldivCommutable = muldivable<Dest, Source1, Source2> &&
-    !std::is_same_v<typename Source1::unit_type, typename Dest::unit_type>;
+    !std::is_same_v<typename Source1::UnitType, typename Dest::UnitType>;
 
 template <class T>
 ValueUnit<unitlessTag, T>
@@ -413,8 +406,8 @@ mulDivU(Source1 value, Dest mul, Source2 div)
         return std::nullopt;
     }
 
-    using desttype = Dest::value_type;
-    constexpr auto kMax = std::numeric_limits<desttype>::max();
+    using DestType = Dest::ValueType;
+    constexpr auto kMax = std::numeric_limits<DestType>::max();
 
     // Shortcuts, since these happen a lot in the real world
     if (value == div)
@@ -423,7 +416,7 @@ mulDivU(Source1 value, Dest mul, Source2 div)
     {
         if (value.value() > kMax)
             return std::nullopt;
-        return Dest{static_cast<desttype>(value.value())};
+        return Dest{static_cast<DestType>(value.value())};
     }
 
     using namespace boost::multiprecision;
@@ -434,12 +427,12 @@ mulDivU(Source1 value, Dest mul, Source2 div)
         static_cast<std::uint64_t>(value.value()),
         static_cast<std::uint64_t>(mul.value()));
 
-    auto quotient = product / div.value();
+    auto const quotient = product / div.value();
 
     if (quotient > kMax)
         return std::nullopt;
 
-    return Dest{static_cast<desttype>(quotient)};
+    return Dest{static_cast<DestType>(quotient)};
 }
 
 }  // namespace unit
@@ -519,7 +512,7 @@ constexpr Dest
 safeCast(Src s) noexcept
 {
     // Dest may not have an explicit value constructor
-    return Dest{safeCast<typename Dest::value_type>(s.value())};
+    return Dest{safeCast<typename Dest::ValueType>(s.value())};
 }
 
 template <unit::IntegralValue Dest, unit::Integral Src>
@@ -527,7 +520,7 @@ constexpr Dest
 safeCast(Src s) noexcept
 {
     // Dest may not have an explicit value constructor
-    return Dest{safeCast<typename Dest::value_type>(s)};
+    return Dest{safeCast<typename Dest::ValueType>(s)};
 }
 
 template <unit::IntegralValue Dest, unit::CastableValue<Dest> Src>
@@ -535,7 +528,7 @@ constexpr Dest
 unsafeCast(Src s) noexcept
 {
     // Dest may not have an explicit value constructor
-    return Dest{unsafeCast<typename Dest::value_type>(s.value())};
+    return Dest{unsafeCast<typename Dest::ValueType>(s.value())};
 }
 
 template <unit::IntegralValue Dest, unit::Integral Src>
@@ -543,7 +536,7 @@ constexpr Dest
 unsafeCast(Src s) noexcept
 {
     // Dest may not have an explicit value constructor
-    return Dest{unsafeCast<typename Dest::value_type>(s)};
+    return Dest{unsafeCast<typename Dest::ValueType>(s)};
 }
 
 }  // namespace xrpl

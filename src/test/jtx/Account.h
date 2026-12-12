@@ -50,8 +50,7 @@ public:
     }
 
     // This constructor needs to be public so `std::pair` can use it when
-    // emplacing into the cache. However, it is logically `private`. This is
-    // enforced with the `privateTag` parameter.
+    // emplacing into the cache. However, it is logically `private`.
     Account(std::string name, std::pair<PublicKey, SecretKey> const& keys, Account::PrivateCtorTag);
 
     /** @} */
@@ -98,7 +97,7 @@ public:
     /**
      * Returns the Account ID.
      *
-     * The Account ID is the uint160 hash of the public key.
+     * The Account ID is the UInt160 hash of the public key.
      */
     [[nodiscard]] AccountID
     id() const
@@ -107,7 +106,7 @@ public:
     }
 
     /**
-     * Returns the human readable public key.
+     * Returns the base58 account address.
      */
     [[nodiscard]] std::string const&
     human() const
@@ -143,7 +142,7 @@ private:
     PublicKey pk_;
     SecretKey sk_;
     AccountID id_;
-    std::string human_;  // base58 public key string
+    std::string human_;
 };
 
 inline bool

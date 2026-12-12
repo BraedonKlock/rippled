@@ -25,6 +25,7 @@ private:
     {
         explicit Comparator() = default;
 
+        // NOLINTNEXTLINE(readability-identifier-naming) -- std heterogeneous-lookup concept name
         using is_transparent = std::true_type;
 
         bool
@@ -63,6 +64,19 @@ public:
     member(PublicKey const& node) const;
 
     /**
+     * Determines whether a node belongs in the cluster.
+     *
+     * Prefer this to `member` when the comment is not wanted: `member`
+     * copies the node's name out from under the lock, and most callers
+     * only test the result for engagement.
+     *
+     * @param node The node's public identity.
+     * @return Whether the node is a cluster member.
+     */
+    bool
+    isMember(PublicKey const& node) const;
+
+    /**
      * The number of nodes in the cluster list.
      */
     std::size_t
@@ -79,7 +93,7 @@ public:
         PublicKey const& identity,
         std::string name,
         std::uint32_t loadFee = 0,
-        NetClock::time_point reportTime = NetClock::time_point{});
+        NetClock::TimePoint reportTime = NetClock::TimePoint{});
 
     /**
      * Invokes the callback once for every cluster node.

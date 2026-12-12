@@ -40,20 +40,34 @@ class STValidation final : public STObject, public CountedObject<STValidation>
 {
     bool trusted_ = false;
 
-    // Determines the validity of the signature in this validation; unseated
-    // optional if we haven't yet checked it, a boolean otherwise.
+    /**
+     * Determines the validity of the signature in this validation; unseated
+     * optional if we haven't yet checked it, a boolean otherwise.
+     */
     mutable std::optional<bool> valid_;
 
-    // The public key associated with the key used to sign this validation
+    /**
+     * The public key associated with the key used to sign this validation
+     */
     PublicKey const signingPubKey_;
 
-    // The ID of the validator that issued this validation. For validators
-    // that use manifests this will be derived from the master public key.
-    NodeID const nodeID_;
+    NodeID nodeID_;  ///< The ID of the validator that issued this validation; setNodeID updates it.
 
-    NetClock::time_point seenTime_;
+    NetClock::TimePoint seenTime_;
 
 public:
+    /**
+     * @struct DeserializeOptions
+     * @brief Options controlling deserialization of a STValidation.
+
+     * @var DeserializeOptions::checkSignature
+     * Whether to verify the data was signed properly
+     */
+    struct DeserializeOptions
+    {
+        bool checkSignature;
+    };
+
     /**
      * Construct a STValidation from a peer from serialized data.
      *
@@ -64,12 +78,16 @@ public:
      *                     that signed the validation. For manifest based
      *                     validators, this should be the NodeID of the master
      *                     public key.
-     * @param checkSignature Whether to verify the data was signed properly
+     * @param options Options controlling deserialization
      *
-     * @note Throws if the object is not valid
+     * @note Throws if the object is not valid. This includes fields that are
+     *       not in canonical order: xrpld always serializes validations in
+     *       canonical order, so other orders come only from a faulty or
+     *       malicious peer. Rejecting them also keeps a validation's raw bytes,
+     *       and so its suppression key, unique.
      */
     template <class LookupNodeID>
-    STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, bool checkSignature);
+    STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options);
 
     /**
      * Construct, sign and trust a new STValidation issued by this node.
@@ -82,24 +100,24 @@ public:
      */
     template <typename F>
     STValidation(
-        NetClock::time_point signTime,
+        NetClock::TimePoint signTime,
         PublicKey const& pk,
         SecretKey const& sk,
         NodeID const& nodeID,
         F&& f);
 
     // Hash of the validated ledger
-    [[nodiscard]] uint256
+    [[nodiscard]] UInt256
     getLedgerHash() const;
 
     // Hash of consensus transaction set used to generate ledger
-    [[nodiscard]] uint256
+    [[nodiscard]] UInt256
     getConsensusHash() const;
 
-    [[nodiscard]] NetClock::time_point
+    [[nodiscard]] NetClock::TimePoint
     getSignTime() const;
 
-    [[nodiscard]] NetClock::time_point
+    [[nodiscard]] NetClock::TimePoint
     getSeenTime() const noexcept;
 
     [[nodiscard]] PublicKey const&
@@ -108,6 +126,13 @@ public:
     [[nodiscard]] NodeID const&
     getNodeID() const noexcept;
 
+    /**
+     * Whether this validation carries a good signature.
+     *
+     * Reports false if the signature cannot be checked at all, so a caller
+     * cannot tell that apart from a bad signature. Either way the validation is
+     * unusable, and the reason is logged. Only a computed answer is remembered.
+     */
     [[nodiscard]] bool
     isValid() const noexcept;
 
@@ -117,7 +142,7 @@ public:
     [[nodiscard]] bool
     isTrusted() const noexcept;
 
-    [[nodiscard]] uint256
+    [[nodiscard]] UInt256
     getSigningHash() const;
 
     void
@@ -127,7 +152,15 @@ public:
     setUntrusted();
 
     void
-    setSeen(NetClock::time_point s);
+    setSeen(NetClock::TimePoint s);
+
+    /**
+     * Set the NodeID the validation is stored under once its trust is decided.
+     *
+     * @param nodeID NodeID derived from the master public key a manifest maps the signer to
+     */
+    void
+    setNodeID(NodeID const& nodeID);
 
     [[nodiscard]] Blob
     getSerialized() const;
@@ -154,6 +187,18 @@ private:
     static SOTemplate const&
     validationFormat();
 
+    /**
+     * Deserializes a validation and applies the validation format to it.
+     *
+     * @param sit The serialized validation
+     * @return The deserialized object
+     *
+     * @note Throws if the object is not valid, including if its fields are not
+     *       in canonical order
+     */
+    static STObject
+    deserializeInCanonicalOrder(SerialIter& sit);
+
     STBase*
     copy(std::size_t n, void* buf) const override;
     STBase*
@@ -163,9 +208,9 @@ private:
 };
 
 template <class LookupNodeID>
-STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, bool checkSignature)
-    : STObject(validationFormat(), sit, sfValidation)
-    , signingPubKey_([this]() {
+STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options)
+    : STObject(deserializeInCanonicalOrder(sit))
+    , signingPubKey_([this] {
         auto const spk = getFieldVL(sfSigningPubKey);
 
         if (publicKeyType(makeSlice(spk)) != KeyType::Secp256k1)
@@ -175,7 +220,7 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, bool ch
     }())
     , nodeID_(lookupNodeID(signingPubKey_))
 {
-    if (checkSignature && !isValid())
+    if (options.checkSignature && !isValid())
     {
         JLOG(debugLog().error()) << "Invalid signature in validation: "
                                  << getJson(JsonOptions::Values::None);
@@ -196,7 +241,7 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, bool ch
  */
 template <typename F>
 STValidation::STValidation(
-    NetClock::time_point signTime,
+    NetClock::TimePoint signTime,
     PublicKey const& pk,
     SecretKey const& sk,
     NodeID const& nodeID,
@@ -268,9 +313,16 @@ STValidation::setUntrusted()
 }
 
 inline void
-STValidation::setSeen(NetClock::time_point s)
+STValidation::setSeen(NetClock::TimePoint s)
 {
     seenTime_ = s;
+}
+
+inline void
+STValidation::setNodeID(NodeID const& nodeID)
+{
+    XRPL_ASSERT(nodeID.isNonZero(), "xrpl::STValidation::setNodeID : nonzero node");
+    nodeID_ = nodeID;
 }
 
 }  // namespace xrpl

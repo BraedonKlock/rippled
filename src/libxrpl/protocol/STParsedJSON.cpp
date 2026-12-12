@@ -24,9 +24,9 @@
 #include <xrpl/protocol/STInteger.h>
 #include <xrpl/protocol/STIssue.h>
 #include <xrpl/protocol/STNumber.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/STVector256.h>
-#include <xrpl/protocol/STXChainBridge.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -216,18 +216,18 @@ parseUnsigned(
         {
             ret = detail::makeStvar<STResult>(
                 field,
-                safeCast<typename STResult::value_type>(
+                safeCast<typename STResult::ValueType>(
                     beast::lexicalCastThrow<Integer>(value.asString())));
         }
         else if (value.isInt())
         {
             ret = detail::makeStvar<STResult>(
-                field, toUnsigned<typename STResult::value_type>(value.asInt()));
+                field, toUnsigned<typename STResult::ValueType>(value.asInt()));
         }
         else if (value.isUInt())
         {
             ret = detail::makeStvar<STResult>(
-                field, toUnsigned<typename STResult::value_type>(value.asUInt()));
+                field, toUnsigned<typename STResult::ValueType>(value.asUInt()));
         }
         else
         {
@@ -268,7 +268,7 @@ parseUInt16(
                 {
                     ret = detail::makeStvar<STResult>(
                         field,
-                        safeCast<typename STResult::value_type>(static_cast<Integer>(
+                        safeCast<typename STResult::ValueType>(static_cast<Integer>(
                             TxFormats::getInstance().findTypeByName(strValue))));
 
                     if (*name == sfGeneric)
@@ -278,7 +278,7 @@ parseUInt16(
                 {
                     ret = detail::makeStvar<STResult>(
                         field,
-                        safeCast<typename STResult::value_type>(static_cast<Integer>(
+                        safeCast<typename STResult::ValueType>(static_cast<Integer>(
                             LedgerFormats::getInstance().findTypeByName(strValue))));
 
                     if (*name == sfGeneric)
@@ -341,7 +341,7 @@ parseUInt32(
             {
                 ret = detail::makeStvar<STResult>(
                     field,
-                    safeCast<typename STResult::value_type>(
+                    safeCast<typename STResult::ValueType>(
                         beast::lexicalCastThrow<Integer>(value.asString())));
             }
         }
@@ -520,7 +520,7 @@ parseLeaf(
                 return ret;
             }
 
-            uint128 num;
+            UInt128 num;
 
             if (auto const s = value.asString(); !num.parseHex(s))
             {
@@ -544,7 +544,7 @@ parseLeaf(
                 return ret;
             }
 
-            uint160 num;
+            UInt160 num;
 
             if (auto const s = value.asString(); !num.parseHex(s))
             {
@@ -568,7 +568,7 @@ parseLeaf(
                 return ret;
             }
 
-            uint192 num;
+            UInt192 num;
 
             if (auto const s = value.asString(); !num.parseHex(s))
             {
@@ -592,7 +592,7 @@ parseLeaf(
                 return ret;
             }
 
-            uint256 num;
+            UInt256 num;
 
             if (auto const s = value.asString(); !num.parseHex(s))
             {
@@ -720,7 +720,7 @@ parseLeaf(
                 STVector256 tail(field);
                 for (json::UInt i = 0; value.isValidIndex(i); ++i)
                 {
-                    uint256 s;
+                    UInt256 s;
                     if (!s.parseHex(value[i].asString()))
                         Throw<std::invalid_argument>("invalid data");
                     tail.pushBack(s);
@@ -862,13 +862,11 @@ parseLeaf(
                             else
                             {
                                 Currency currency;
-                                if (!currency.parseHex(asset.asString()))
+                                if (!currency.parseHex(asset.asString()) &&
+                                    !toCurrency(currency, asset.asString()))
                                 {
-                                    if (!toCurrency(currency, asset.asString()))
-                                    {
-                                        error = invalidData(elementName, assetName.cStr());
-                                        return ret;
-                                    }
+                                    error = invalidData(elementName, assetName.cStr());
+                                    return ret;
                                 }
                                 uAsset = currency;
                             }
@@ -948,18 +946,6 @@ parseLeaf(
             try
             {
                 ret = detail::makeStvar<STIssue>(issueFromJson(field, value));
-            }
-            catch (std::exception const&)
-            {
-                error = invalidData(jsonName, fieldName);
-                return ret;
-            }
-            break;
-
-        case STI_XCHAIN_BRIDGE:
-            try
-            {
-                ret = detail::makeStvar<STXChainBridge>(STXChainBridge(field, value));
             }
             catch (std::exception const&)
             {

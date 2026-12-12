@@ -1,11 +1,11 @@
 #include <xrpl/crypto/RFC1751.h>
 
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/beast/utility/instrumentation.h>
 
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/constants.hpp>
 #include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <boost/range/adaptor/copied.hpp>
 
 #include <cctype>
@@ -193,7 +193,8 @@ char const* RFC1751::dictionary[2048] = {
     "WHAM", "WHAT", "WHEE", "WHEN", "WHET", "WHOA", "WHOM", "WICK", "WIFE", "WILD", "WILL", "WIND",
     "WINE", "WING", "WINK", "WINO", "WIRE", "WISE", "WISH", "WITH", "WOLF", "WONT", "WOOD", "WOOL",
     "WORD", "WORE", "WORK", "WORM", "WORN", "WOVE", "WRIT", "WYNN", "YALE", "YANG", "YANK", "YARD",
-    "YARN", "YAWL", "YAWN", "YEAH", "YEAR", "YELL", "YOGA", "YOKE"};
+    "YARN", "YAWL", "YAWN", "YEAH", "YEAR", "YELL", "YOGA", "YOKE",
+};
 
 /* Extract 'length' bits from the char array 's'
    starting with bit 'start' */
@@ -223,7 +224,6 @@ RFC1751::extract(char const* s, int start, int length)
 }
 
 // Encode 8 bytes in 'c' as a string of English words.
-// Returns a pointer to a static buffer
 void
 RFC1751::btoe(std::string& strHuman, std::string const& strData)
 {
@@ -305,7 +305,7 @@ RFC1751::standard(std::string& strWord)
     }
 }
 
-// Binary search of dictionary.
+// Binary search of dictionary over the half-open range [iMin, iMax).
 int
 RFC1751::wsrch(std::string_view strWord, int iMin, int iMax)
 {
@@ -358,7 +358,8 @@ RFC1751::etob(std::string& strData, std::vector<std::string> vsHuman)
 
         standard(strWord);
 
-        auto v = wsrch(strWord, l < 4 ? 0 : 571, l < 4 ? 570 : 2048);
+        // Words of 1-3 letters are at [0, 571); 4-letter words at [571, 2048).
+        auto const v = wsrch(strWord, l < 4 ? 0 : 571, l < 4 ? 571 : 2048);
 
         if (v < 0)
             return 0;
@@ -397,7 +398,7 @@ RFC1751::getKeyFromEnglish(std::string& strKey, std::string const& strHuman)
 
     std::string strTrimmed(strHuman);
 
-    boost::algorithm::trim(strTrimmed);
+    strTrimmed = trimWhitespace(strTrimmed);
 
     boost::algorithm::split(
         vWords, strTrimmed, boost::algorithm::is_space(), boost::algorithm::token_compress_on);

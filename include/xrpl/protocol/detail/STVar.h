@@ -34,10 +34,11 @@ concept ValidConstructSTArgs =
 // and includes a small-object allocation optimization.
 class STVar
 {
-private:
+public:
     // The largest "small object" we can accommodate
     static constexpr std::size_t kMaxSize = 72;
 
+private:
     alignas(std::max_align_t) std::byte d_[kMaxSize] = {};
     STBase* p_ = nullptr;
 
@@ -61,7 +62,7 @@ public:
 
     STVar(DefaultObjectT, SField const& name);
     STVar(NonPresentObjectT, SField const& name);
-    STVar(SerialIter& sit, SField const& name, int depth = 0);
+    STVar(SerialIter& sit, SField const& name, std::size_t depth = 0);
 
     STBase&
     get()
@@ -128,7 +129,7 @@ private:
     template <typename... Args>
         requires ValidConstructSTArgs<Args...>
     void
-    constructST(SerializedTypeID id, int depth, Args&&... arg);
+    constructST(SerializedTypeID id, std::size_t depth, Args&&... arg);
 
     [[nodiscard]] bool
     onHeap() const
@@ -150,12 +151,6 @@ inline bool
 operator==(STVar const& lhs, STVar const& rhs)
 {
     return lhs.get().isEquivalent(rhs.get());
-}
-
-inline bool
-operator!=(STVar const& lhs, STVar const& rhs)
-{
-    return !(lhs == rhs);
 }
 
 }  // namespace xrpl::detail

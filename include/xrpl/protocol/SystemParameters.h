@@ -22,10 +22,6 @@ systemName()
 }
 
 /**
- * Configure the native currency.
- */
-
-/**
  * Number of drops in the genesis account.
  */
 constexpr XRPAmount kInitialXrp{100'000'000'000 * kDropsPerXrp};
@@ -78,7 +74,7 @@ constexpr std::ratio<80, 100> kAmendmentMajorityCalcThreshold;
 /**
  * The minimum amount of time an amendment must hold a majority
  */
-constexpr std::chrono::seconds const kDefaultAmendmentMajorityTime = weeks{2};
+constexpr std::chrono::seconds const kDefaultAmendmentMajorityTime = Weeks{2};
 
 }  // namespace xrpl
 

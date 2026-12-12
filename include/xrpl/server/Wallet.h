@@ -10,6 +10,10 @@
 #include <xrpl/rdb/DatabaseCon.h>
 #include <xrpl/server/Manifest.h>
 
+// boost::optional (not std::optional) appears in the declarations below,
+// because SOCI's into()/use() bindings only support boost::optional.
+#include <boost/optional/optional.hpp>
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -43,7 +47,7 @@ makeTestWalletDB(DatabaseCon::Setup const& setup, std::string const& dbname, bea
  * @param session Session with the database.
  * @param dbTable Name of the database table from which the manifest will be
  *        extracted.
- * @param cache_ Cache for storing the manifest.
+ * @param cache Cache for storing the manifest.
  * @param j Journal.
  */
 void
@@ -57,7 +61,8 @@ getManifests(
  * @brief saveManifests Saves all given manifests to the database.
  * @param session Session with the database.
  * @param dbTable Name of the database table that will store the manifest.
- * @param isTrusted Callback that returns true if the key is trusted.
+ * @param shouldSave Callback that returns true if the manifest for this
+ *        master key should be saved.
  * @param map Maps public keys to manifests.
  * @param j Journal.
  */
@@ -65,8 +70,8 @@ void
 saveManifests(
     soci::session& session,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted,
-    hash_map<PublicKey, Manifest> const& map,
+    std::function<bool(PublicKey const&)> const& shouldSave,
+    HashMap<PublicKey, Manifest> const& map,
     beast::Journal j);
 
 /**
@@ -77,6 +82,15 @@ saveManifests(
  */
 void
 addValidatorManifest(soci::session& session, std::string const& serialized);
+
+/**
+ * @brief addPublisherManifest Saves the manifest of a validator list
+ *        publisher to the database.
+ * @param session Session with the database.
+ * @param serialized Manifest of the publisher in raw format.
+ */
+void
+addPublisherManifest(soci::session& session, std::string const& serialized);
 
 /**
  * Delete any saved public/private key associated with this node.
@@ -164,7 +178,7 @@ readAmendments(
 void
 voteAmendment(
     soci::session& session,
-    uint256 const& amendment,
+    UInt256 const& amendment,
     std::string const& name,
     AmendmentVote vote);
 

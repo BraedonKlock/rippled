@@ -27,10 +27,6 @@ namespace xrpl::peer_finder {
  *     A signed integer which represents the number of successful
  *     consecutive connection attempts when positive, and the number of
  *     failed consecutive connection attempts when negative.
- *
- * When choosing addresses from the boot cache for the purpose of
- * establishing outgoing connections, addresses are ranked in decreasing
- * order of high uptime, with valence as the tie breaker.
  */
 class Bootcache
 {
@@ -64,35 +60,35 @@ private:
         int valence_;
     };
 
-    using left_t = boost::bimaps::
+    using LeftT = boost::bimaps::
         unordered_set_of<beast::ip::Endpoint, boost::hash<beast::ip::Endpoint>, std::equal_to<>>;
-    using right_t = boost::bimaps::multiset_of<Entry, std::less<>>;
-    using map_type = boost::bimap<left_t, right_t>;
-    using value_type = map_type::value_type;
+    using RightT = boost::bimaps::multiset_of<Entry, std::less<>>;
+    using MapType = boost::bimap<LeftT, RightT>;
+    using ValueType = MapType::value_type;
 
     struct Transform
     {
-        using first_argument_type = map_type::right_map::const_iterator::value_type const&;
-        using result_type = beast::ip::Endpoint const&;
+        using FirstArgumentType = MapType::right_map::const_iterator::value_type const&;
+        using ResultType = beast::ip::Endpoint const&;
 
         explicit Transform() = default;
 
         beast::ip::Endpoint const&
-        operator()(map_type::right_map::const_iterator::value_type const& v) const
+        operator()(MapType::right_map::const_iterator::value_type const& v) const
         {
             return v.get_left();
         }
     };
 
 private:
-    map_type map_;
+    MapType map_;
 
     Store& store_;
-    clock_type& clock_;
+    ClockType& clock_;
     beast::Journal journal_;
 
     // Time after which we can update the database again
-    clock_type::time_point whenUpdate_;
+    ClockType::time_point whenUpdate_;
 
     // Set to true when a database update is needed
     bool needsUpdate_{false};
@@ -100,11 +96,11 @@ private:
 public:
     static constexpr int kStaticValence = 32;
 
-    using iterator = boost::transform_iterator<Transform, map_type::right_map::const_iterator>;
+    using Iterator = boost::transform_iterator<Transform, MapType::right_map::const_iterator>;
 
-    using const_iterator = iterator;
+    using ConstIterator = Iterator;
 
-    Bootcache(Store& store, clock_type& clock, beast::Journal journal);
+    Bootcache(Store& store, ClockType& clock, beast::Journal journal);
 
     ~Bootcache();
 
@@ -117,20 +113,20 @@ public:
     /**
      * Returns the number of entries in the cache.
      */
-    [[nodiscard]] map_type::size_type
+    [[nodiscard]] MapType::size_type
     size() const;
 
     /**
      * ip::Endpoint iterators that traverse in decreasing valence.
      */
     /** @{ */
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const;
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const;
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const;
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const;
     void
     clear();
@@ -149,7 +145,7 @@ public:
     insert(beast::ip::Endpoint const& endpoint);
 
     /**
-     * Add a staticallyconfigured address to the cache.
+     * Add a statically configured address to the cache.
      */
     bool
     insertStatic(beast::ip::Endpoint const& endpoint);

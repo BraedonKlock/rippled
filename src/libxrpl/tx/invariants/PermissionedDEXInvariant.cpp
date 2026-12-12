@@ -7,6 +7,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -18,9 +19,14 @@
 namespace xrpl {
 
 void
-ValidPermissionedDEX::visitEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after)
+ValidPermissionedDEX::visitEntry(bool isDelete, SLE::ConstRef, SLE::ConstRef after)
 {
-    auto trackDomain = [this, isDelete](uint256 const& domain) {
+    // Post-fixCleanup3_4_0: skip when after is null (defensive).
+    // Pre-amendment: original after-only path via the `if (after && ...)` checks below.
+    if (isFeatureEnabled(fixCleanup3_4_0) && !after)
+        return;
+
+    auto const trackDomain = [this, isDelete](UInt256 const& domain) {
         domainsOld_.insert(domain);
         if (!isDelete)
             domains_.insert(domain);
@@ -72,7 +78,7 @@ ValidPermissionedDEX::finalize(
     if ((txType != ttPAYMENT && txType != ttOFFER_CREATE) || !isTesSuccess(result))
         return true;
 
-    // For each offercreate transaction, check if
+    // For each OfferCreate transaction, check if
     // permissioned offers are valid
     bool const isMalformed = view.rules().enabled(fixCleanup3_1_3) ? badHybrids_ : badHybridsOld_;
     if (txType == ttOFFER_CREATE && isMalformed)
@@ -92,7 +98,7 @@ ValidPermissionedDEX::finalize(
         return false;
     }
 
-    // for both payment and offercreate, there shouldn't be another domain
+    // for both payment and OfferCreate, there shouldn't be another domain
     // that's different from the domain specified
     auto const& domains = view.rules().enabled(fixCleanup3_4_0) ? domains_ : domainsOld_;
     for (auto const& d : domains)

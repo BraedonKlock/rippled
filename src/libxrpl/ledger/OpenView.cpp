@@ -16,6 +16,7 @@
 #include <boost/container/pmr/monotonic_buffer_resource.hpp>
 
 #include <cstddef>
+#include <format>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -24,26 +25,26 @@
 
 namespace xrpl {
 
-class OpenView::TxsIterImpl : public TxsType::iter_base
+class OpenView::TxsIterImpl : public TxsType::IterBase
 {
 private:
     bool metadata_;
-    txs_map::const_iterator iter_;
+    TxsMap::const_iterator iter_;
 
 public:
-    explicit TxsIterImpl(bool metadata, txs_map::const_iterator iter)
+    explicit TxsIterImpl(bool metadata, TxsMap::const_iterator iter)
         : metadata_(metadata), iter_(iter)
     {
     }
 
-    [[nodiscard]] std::unique_ptr<base_type>
+    [[nodiscard]] std::unique_ptr<BaseType>
     copy() const override
     {
         return std::make_unique<TxsIterImpl>(metadata_, iter_);
     }
 
     [[nodiscard]] bool
-    equal(base_type const& impl) const override
+    equal(BaseType const& impl) const override
     {
         if (auto const p = dynamic_cast<TxsIterImpl const*>(&impl))
             return iter_ == p->iter_;
@@ -56,10 +57,10 @@ public:
         ++iter_;
     }
 
-    [[nodiscard]] value_type
+    [[nodiscard]] ValueType
     dereference() const override
     {
-        value_type result;
+        ValueType result;
         {
             SerialIter sit(iter_->second.txn->slice());
             result.first = std::make_shared<STTx const>(sit);
@@ -79,18 +80,20 @@ OpenView::OpenView(OpenView const& rhs)
     : ReadView(rhs)
     , TxsRawView(rhs)
     , monotonicResource_{std::make_unique<boost::container::pmr::monotonic_buffer_resource>(
-          kInitialBufferSize)}
+          kInitialBufferSize),}
     , txs_{rhs.txs_, monotonicResource_.get()}
     , rules_{rhs.rules_}
     , header_{rhs.header_}
     , base_{rhs.base_}
     , items_{rhs.items_}
     , hold_{rhs.hold_}
+    , innerTxCount_{rhs.innerTxCount_}
     , open_{rhs.open_} {};
 
 OpenView::OpenView(OpenLedgerT, ReadView const* base, Rules rules, std::shared_ptr<void const> hold)
     : monotonicResource_{
-          std::make_unique<boost::container::pmr::monotonic_buffer_resource>(kInitialBufferSize)}
+          std::make_unique<boost::container::pmr::monotonic_buffer_resource>(kInitialBufferSize),
+      }
     , txs_{monotonicResource_.get()}
     , rules_(std::move(rules))
     , header_(base->header())
@@ -106,7 +109,8 @@ OpenView::OpenView(OpenLedgerT, ReadView const* base, Rules rules, std::shared_p
 
 OpenView::OpenView(ReadView const* base, std::shared_ptr<void const> hold)
     : monotonicResource_{
-          std::make_unique<boost::container::pmr::monotonic_buffer_resource>(kInitialBufferSize)}
+          std::make_unique<boost::container::pmr::monotonic_buffer_resource>(kInitialBufferSize),
+      }
     , txs_{monotonicResource_.get()}
     , rules_(base->rules())
     , header_(base->header())
@@ -119,7 +123,14 @@ OpenView::OpenView(ReadView const* base, std::shared_ptr<void const> hold)
 std::size_t
 OpenView::txCount() const
 {
-    return baseTxCount_ + txs_.size();
+    return baseTxCount_ + txs_.size() + innerTxCount_;
+}
+
+void
+OpenView::addInnerTxCount(std::size_t count)
+{
+    if (open())
+        innerTxCount_ += count;
 }
 
 void
@@ -128,6 +139,13 @@ OpenView::apply(TxsRawView& to) const
     items_.apply(to);
     for (auto const& item : txs_)
         to.rawTxInsert(item.first, item.second.txn, item.second.meta);
+}
+
+void
+OpenView::apply(OpenView& to) const
+{
+    apply(static_cast<TxsRawView&>(to));
+    to.addInnerTxCount(innerTxCount_);
 }
 
 //---
@@ -157,63 +175,62 @@ OpenView::exists(Keylet const& k) const
 }
 
 auto
-OpenView::succ(key_type const& key, std::optional<key_type> const& last) const
-    -> std::optional<key_type>
+OpenView::succ(Key const& key, std::optional<Key> const& last) const -> std::optional<Key>
 {
     return items_.succ(*base_, key, last);
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 OpenView::read(Keylet const& k) const
 {
     return items_.read(*base_, k);
 }
 
 auto
-OpenView::slesBegin() const -> std::unique_ptr<SlesType::iter_base>
+OpenView::slesBegin() const -> std::unique_ptr<SlesType::IterBase>
 {
     return items_.slesBegin(*base_);
 }
 
 auto
-OpenView::slesEnd() const -> std::unique_ptr<SlesType::iter_base>
+OpenView::slesEnd() const -> std::unique_ptr<SlesType::IterBase>
 {
     return items_.slesEnd(*base_);
 }
 
 auto
-OpenView::slesUpperBound(uint256 const& key) const -> std::unique_ptr<SlesType::iter_base>
+OpenView::slesUpperBound(UInt256 const& key) const -> std::unique_ptr<SlesType::IterBase>
 {
     return items_.slesUpperBound(*base_, key);
 }
 
 auto
-OpenView::txsBegin() const -> std::unique_ptr<TxsType::iter_base>
+OpenView::txsBegin() const -> std::unique_ptr<TxsType::IterBase>
 {
     return std::make_unique<TxsIterImpl>(!open(), txs_.cbegin());
 }
 
 auto
-OpenView::txsEnd() const -> std::unique_ptr<TxsType::iter_base>
+OpenView::txsEnd() const -> std::unique_ptr<TxsType::IterBase>
 {
     return std::make_unique<TxsIterImpl>(!open(), txs_.cend());
 }
 
 bool
-OpenView::txExists(key_type const& key) const
+OpenView::txExists(Key const& key) const
 {
     return txs_.contains(key);
 }
 
 auto
-OpenView::txRead(key_type const& key) const -> tx_type
+OpenView::txRead(Key const& key) const -> TxType
 {
     auto const iter = txs_.find(key);
     if (iter == txs_.end())
         return base_->txRead(key);
     auto const& item = iter->second;
     auto stx = std::make_shared<STTx const>(SerialIter{item.txn->slice()});
-    decltype(tx_type::second) sto;
+    decltype(TxType::second) sto;
     if (item.meta)
     {
         sto = std::make_shared<STObject const>(SerialIter{item.meta->slice()}, sfMetadata);
@@ -228,19 +245,19 @@ OpenView::txRead(key_type const& key) const -> tx_type
 //---
 
 void
-OpenView::rawErase(SLE::ref sle)
+OpenView::rawErase(SLE::Ref sle)
 {
     items_.erase(sle);
 }
 
 void
-OpenView::rawInsert(SLE::ref sle)
+OpenView::rawInsert(SLE::Ref sle)
 {
     items_.insert(sle);
 }
 
 void
-OpenView::rawReplace(SLE::ref sle)
+OpenView::rawReplace(SLE::Ref sle)
 {
     items_.replace(sle);
 }
@@ -257,14 +274,14 @@ OpenView::rawDestroyXRP(XRPAmount const& fee)
 
 void
 OpenView::rawTxInsert(
-    key_type const& key,
+    Key const& key,
     std::shared_ptr<Serializer const> const& txn,
     std::shared_ptr<Serializer const> const& metaData)
 {
     auto const result = txs_.emplace(
         std::piecewise_construct, std::forward_as_tuple(key), std::forward_as_tuple(txn, metaData));
     if (!result.second)
-        Throw<std::logic_error>("rawTxInsert: duplicate TX id: " + to_string(key));
+        Throw<std::logic_error>(std::format("rawTxInsert: duplicate TX id: {}", to_string(key)));
 }
 
 }  // namespace xrpl

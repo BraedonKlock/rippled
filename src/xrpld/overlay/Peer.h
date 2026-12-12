@@ -1,17 +1,22 @@
 #pragma once
 
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/PeerRequests.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
 
+#include <xrpl.pb.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
 
 namespace xrpl {
 
@@ -20,8 +25,6 @@ class Charge;
 }  // namespace resource
 
 enum class ProtocolFeature {
-    ValidatorListPropagation,
-    ValidatorList2Propagation,
     LedgerReplay,
     LedgerNodeDepth,
 };
@@ -32,7 +35,7 @@ enum class ProtocolFeature {
 class Peer
 {
 public:
-    using ptr = std::shared_ptr<Peer>;
+    using Ptr = std::shared_ptr<Peer>;
 
     /**
      * Uniquely identifies a peer.
@@ -40,7 +43,14 @@ public:
      * can discover if the peer is no longer connected and make
      * adjustments as needed.
      */
-    using id_t = std::uint32_t;
+    using ID = std::uint32_t;
+
+    /**
+     * What a TMGetObjectByHash request asks a peer for: the type and hash of an
+     * object, or, for a fetch pack, otFETCH_PACK and the hash of the ledger the
+     * request named.
+     */
+    using ObjectRequest = std::pair<protocol::TMGetObjectByHash::ObjectType, UInt256>;
 
     virtual ~Peer() = default;
 
@@ -50,6 +60,31 @@ public:
 
     virtual void
     send(std::shared_ptr<Message> const& m) = 0;
+
+    /**
+     * Queue a message this node passes on from another peer, unless the send queue holds too many
+     * bytes. Unlike send(), it never closes the peer: traffic other peers make this node pass on
+     * must not disconnect this one. Safe to call from any thread.
+     *
+     * @param m The message.
+     * @return Whether the message was queued.
+     */
+    [[nodiscard]] virtual bool
+    sendRelayed(std::shared_ptr<Message> const& m) = 0;
+
+    /**
+     * Whether the send queue holds too much to take on serving a request. Safe to call from any
+     * thread.
+     */
+    [[nodiscard]] virtual bool
+    isSendQueueBusy() const = 0;
+
+    /**
+     * Whether the send queue holds too many bytes to take on serving a request, whatever its
+     * message count. Safe to call from any thread.
+     */
+    [[nodiscard]] virtual bool
+    isSendQueueOverBytes() const = 0;
 
     [[nodiscard]] virtual beast::ip::Endpoint
     getRemoteAddress() const = 0;
@@ -64,13 +99,13 @@ public:
      * Aggregate transaction's hash.
      */
     virtual void
-    addTxQueue(uint256 const&) = 0;
+    addTxQueue(UInt256 const&) = 0;
 
     /**
      * Remove hash from the transactions' hashes queue.
      */
     virtual void
-    removeTxQueue(uint256 const&) = 0;
+    removeTxQueue(UInt256 const&) = 0;
 
     /**
      * Adjust this peer's load balance based on the type of load imposed.
@@ -82,7 +117,7 @@ public:
     // Identity
     //
 
-    [[nodiscard]] virtual id_t
+    [[nodiscard]] virtual ID
     id() const = 0;
 
     /**
@@ -118,18 +153,78 @@ public:
     // Ledger
     //
 
-    [[nodiscard]] virtual uint256 const&
+    [[nodiscard]] virtual UInt256
     getClosedLedgerHash() const = 0;
     [[nodiscard]] virtual bool
-    hasLedger(uint256 const& hash, std::uint32_t seq) const = 0;
+    hasLedger(UInt256 const& hash, std::uint32_t seq) const = 0;
     virtual void
     ledgerRange(std::uint32_t& minSeq, std::uint32_t& maxSeq) const = 0;
     [[nodiscard]] virtual bool
-    hasTxSet(uint256 const& hash) const = 0;
+    hasTxSet(UInt256 const& hash) const = 0;
     virtual void
     cycleStatus() = 0;
     virtual bool
     hasRange(std::uint32_t uMin, std::uint32_t uMax) = 0;
+
+    /**
+     * Records that this peer was asked for each of `requests`, so its reply
+     * holding them is accepted. Asking again for something still kept allows
+     * one more reply to hold it.
+     *
+     * @param requests What was asked for.
+     */
+    virtual void
+    addObjectRequests(std::span<ObjectRequest const> requests) = 0;
+
+    /**
+     * Records that this peer was asked for `request`.
+     *
+     * @param request What was asked for.
+     */
+    void
+    addObjectRequest(ObjectRequest const& request)
+    {
+        addObjectRequests(std::span{&request, 1});
+    }
+
+    /**
+     * Records that this peer was asked for data of a ledger, so its reply is
+     * known to answer a request, which decides whether it is asked for more. At
+     * most `tuning::kMaxAwaitedRepliesPerHash` replies are allowed for one.
+     *
+     * @param ledgerHash The ledger asked about.
+     */
+    virtual void
+    addLedgerDataRequest(UInt256 const& ledgerHash) = 0;
+
+    /**
+     * Consumes one request for data of a ledger, if this peer was asked for it.
+     *
+     * @param ledgerHash The ledger the reply is for.
+     * @return What the reply answers.
+     */
+    [[nodiscard]] virtual PeerRequests<UInt256>::Answer
+    takeLedgerDataRequest(UInt256 const& ledgerHash) = 0;
+
+    /**
+     * Records that this peer was asked for nodes of a transaction set, kept
+     * apart from ledger requests so data for a ledger cannot answer one. At
+     * most `tuning::kMaxAwaitedRepliesPerHash` replies are allowed for one.
+     *
+     * @param setHash The transaction set asked about.
+     */
+    virtual void
+    addTxSetRequest(UInt256 const& setHash) = 0;
+
+    /**
+     * Consumes one request for nodes of a transaction set, if this peer was
+     * asked for it.
+     *
+     * @param setHash The transaction set the reply is for.
+     * @return What the reply answers.
+     */
+    [[nodiscard]] virtual PeerRequests<UInt256>::Answer
+    takeTxSetRequest(UInt256 const& setHash) = 0;
 
     [[nodiscard]] virtual bool
     compressionEnabled() const = 0;

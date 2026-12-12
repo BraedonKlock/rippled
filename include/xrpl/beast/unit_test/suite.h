@@ -6,11 +6,10 @@
 
 #include <xrpl/beast/unit_test/runner.h>
 
-#include <boost/filesystem.hpp>
-#include <boost/lexical_cast.hpp>
 #include <boost/throw_exception.hpp>
 
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <ostream>
 #include <sstream>
@@ -21,16 +20,16 @@ namespace beast::unit_test {
 namespace detail {
 
 template <class String>
-static std::string
+std::string
 makeReason(String const& reason, char const* file, int line)
 {
     std::string s(reason);
     if (!s.empty())
         s.append(": ");
-    namespace fs = boost::filesystem;
+    namespace fs = std::filesystem;
     s.append(fs::path{file}.filename().string());
     s.append("(");
-    s.append(boost::lexical_cast<std::string>(line));
+    s.append(std::to_string(line));
     s.append(")");
     return s;
 }
@@ -45,9 +44,7 @@ enum class AbortT { NoAbortOnFail, AbortOnFail };
  * A testsuite class.
  *
  * Derived classes execute a series of testcases, where each testcase is
- * a series of pass/fail tests. To provide a unit test using this class,
- * derive from it and use the BEAST_DEFINE_UNIT_TEST macro in a
- * translation unit.
+ * a series of pass/fail tests.
  */
 class Suite
 {
@@ -295,6 +292,20 @@ public:
         return runner_->arg();
     }
 
+protected:
+    /**
+     * Lets a suite compose other suites (e.g. an aggregator that reruns a
+     * group of related suites under its own name) via `SuiteInfo::run`.
+     *
+     * @return The runner this suite is executing under.
+     */
+    Runner&
+    runner() const
+    {
+        return *runner_;
+    }
+
+public:
     /**
      * DEPRECATED
      * @return `true` if the test condition indicates success(a false value)
@@ -522,7 +533,6 @@ Suite::pass()
     runner_->pass();
 }
 
-// ::fail
 template <class>
 void
 Suite::fail(std::string const& reason)
@@ -609,7 +619,6 @@ Suite::run(Runner& r)
 
 // If this is already defined, don't redefine it. This allows
 // programs to provide custom behavior for testsuite definitions
-//
 #ifndef BEAST_DEFINE_TESTSUITE
 
 /**
@@ -630,12 +639,12 @@ Suite::run(Runner& r)
  * Library   Identifies the library.
  *
  * The declaration for the class implementing the test should be the same
- * as Class ## _test. For example, if Class is aged_ordered_container, the
+ * as Class ## _test. For example, if Class is AgedOrderedContainer, the
  * test class must be declared as:
  *
  * @code
  *
- * struct aged_ordered_container_test : beast::unit_test::suite
+ * struct AgedOrderedContainer_test : beast::unit_test::suite
  * {
  *     //...
  * };

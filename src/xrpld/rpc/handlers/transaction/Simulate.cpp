@@ -1,10 +1,11 @@
-#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/DeliveredAmount.h>
-#include <xrpld/rpc/MPTokenIssuanceID.h>
+#include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/detail/SyntheticFields.h>
 #include <xrpld/rpc/detail/TransactionSign.h>
 
 #include <xrpl/basics/Log.h>
@@ -20,7 +21,6 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/NFTSyntheticSerializer.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STParsedJSON.h>
@@ -62,7 +62,7 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
         return std::unexpected(
             rpc::makeError(RpcSrcActMalformed, rpc::invalidFieldMessage("tx.Account")));
     }
-    SLE::const_pointer const sle =
+    SLE::ConstPointer const sle =
         context.app.getOpenLedger().current()->read(keylet::account(*srcAddressID));
     if (!hasTicketSeq && !sle)
     {
@@ -79,7 +79,8 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
 static std::optional<json::Value>
 autofillSignature(json::Value& sigObject, std::string const& fieldPrefix = "tx")
 {
-    if (!sigObject.isMember(jss::SigningPubKey))
+    bool const isInnerMultiSig = fieldPrefix != "tx" && sigObject.isMember(jss::Signers);
+    if (!sigObject.isMember(jss::SigningPubKey) && !isInnerMultiSig)
     {
         // autofill SigningPubKey
         sigObject[jss::SigningPubKey] = "";
@@ -290,12 +291,8 @@ simulateTxn(rpc::JsonContext& context, std::shared_ptr<Transaction> transaction)
         else
         {
             jvResult[jss::meta] = result.metadata->getJson(JsonOptions::Values::None);
-            rpc::insertDeliveredAmount(
+            rpc::insertAllSyntheticInJson(
                 jvResult[jss::meta], view, transaction->getSTransaction(), *result.metadata);
-            rpc::insertNFTSyntheticInJson(
-                jvResult, transaction->getSTransaction(), *result.metadata);
-            rpc::insertMPTokenIssuanceID(
-                jvResult[jss::meta], transaction->getSTransaction(), *result.metadata);
         }
     }
 
@@ -319,7 +316,7 @@ simulateTxn(rpc::JsonContext& context, std::shared_ptr<Transaction> transaction)
 json::Value
 doSimulate(rpc::JsonContext& context)
 {
-    context.loadType = resource::kFeeMediumBurdenRpc;
+    context.loadType = resource::kFeeHeavyBurdenRpc;
 
     json::Value txJson;  // the tx as a JSON
 
@@ -375,8 +372,17 @@ doSimulate(rpc::JsonContext& context)
             RpcInvalidParams, "tfInnerBatchTxn flag is not allowed on top-level transactions.");
     }
 
+    // These fields mean the transaction may run WASM, which simulate cannot charge for.
+    // Only admins may run it. Checked on shape, before the engine runs.
+    if ((stTx->isFieldPresent(sfBytecode) || stTx->isFieldPresent(sfGas)) &&
+        context.role != Role::ADMIN)
+    {
+        return rpc::makeError(
+            RpcNoPermission, "WASM transactions are only supported in admin mode.");
+    }
+
     std::string reason;
-    auto transaction = std::make_shared<Transaction>(stTx, reason, context.app);
+    auto const transaction = std::make_shared<Transaction>(stTx, reason, context.app);
     // Actually run the transaction through the transaction processor
     try
     {

@@ -56,7 +56,6 @@ struct AnyAmount;
 // doesn't even exist. Using this in an
 // inappropriate context will generate a
 // compile error.
-//
 struct None
 {
     Asset asset;
@@ -160,12 +159,6 @@ inline bool
 operator==(PrettyAmount const& lhs, PrettyAmount const& rhs)
 {
     return lhs.value() == rhs.value();
-}
-
-inline bool
-operator!=(PrettyAmount const& lhs, PrettyAmount const& rhs)
-{
-    return !operator==(lhs, rhs);
 }
 
 std::ostream&

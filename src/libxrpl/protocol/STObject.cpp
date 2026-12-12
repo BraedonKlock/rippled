@@ -63,7 +63,8 @@ STObject::STObject(SOTemplate const& type, SerialIter& sit, SField const& name) 
     applyTemplate(type);  // May throw
 }
 
-STObject::STObject(SerialIter& sit, SField const& name, int depth) noexcept(false) : STBase(name)
+STObject::STObject(SerialIter& sit, SField const& name, std::size_t depth) noexcept(false)
+    : STBase(name)
 {
     if (depth > 10)
         Throw<std::runtime_error>("Maximum nesting depth of STObject exceeded");
@@ -152,7 +153,7 @@ STObject::set(SOTemplate const& type)
 void
 STObject::applyTemplate(SOTemplate const& type)
 {
-    auto throwFieldErr = [](std::string const& field, char const* description) {
+    auto const throwFieldErr = [](std::string const& field, char const* description) {
         std::stringstream ss;
         ss << "Field '" << field << "' " << description;
         std::string const text{ss.str()};
@@ -206,14 +207,14 @@ STObject::applyTemplateFromSField(SField const& sField)
         applyTemplate(*elements);  // May throw
 }
 
-// return true = terminated with end-of-object
-bool
-STObject::set(SerialIter& sit, int depth)
+void
+STObject::set(SerialIter& sit, std::size_t depth, bool requireCanonicalOrder)
 {
     bool reachedEndOfObject = false;
 
     v_.clear();
 
+    std::optional<int> prevFieldCode;
     // Consume data in the pipe until we run out or reach the end
     while (!sit.empty())
     {
@@ -227,6 +228,8 @@ STObject::set(SerialIter& sit, int depth)
         // marker has been consumed. Done deserializing.
         if (type == STI_OBJECT && field == 1)
         {
+            if (depth == 0)
+                Throw<std::runtime_error>("Illegal end-of-object marker in top-level object");
             reachedEndOfObject = true;
             break;
         }
@@ -238,7 +241,6 @@ STObject::set(SerialIter& sit, int depth)
         }
 
         auto const& fn = SField::getField(type, field);
-
         if (fn.isInvalid())
         {
             JLOG(debugLog().error())
@@ -246,13 +248,23 @@ STObject::set(SerialIter& sit, int depth)
             Throw<std::runtime_error>("Unknown field");
         }
 
+        if (requireCanonicalOrder && prevFieldCode.has_value() && fn.fieldCodeMem <= *prevFieldCode)
+        {
+            JLOG(debugLog().error()) << "Fields in object are not in canonical order";
+            Throw<std::runtime_error>("Fields in object are not in canonical order");
+        }
+        prevFieldCode = fn.fieldCodeMem;
+
         // Unflatten the field
         v_.emplace_back(sit, fn, depth + 1);
 
         // If the object type has a known SOTemplate then set it.
-        if (auto const obj = dynamic_cast<STObject*>(&(v_.back().get())))
+        if (auto const obj = dynamic_cast<STObject*>(&v_.back().get()))
             obj->applyTemplateFromSField(fn);  // May throw
     }
+
+    if (depth > 0 && !reachedEndOfObject)
+        Throw<std::runtime_error>("Missing end-of-object marker");
 
     // We want to ensure that the deserialized object does not contain any
     // duplicate fields. This is a key invariant:
@@ -264,8 +276,6 @@ STObject::set(SerialIter& sit, int depth)
 
     if (dup != sf.cend())
         Throw<std::runtime_error>("Duplicate field detected");
-
-    return reachedEndOfObject;
 }
 
 bool
@@ -312,7 +322,7 @@ STObject::getFullText() const
         }
     }
 
-    ret += "}";
+    ret += '}';
     return ret;
 }
 
@@ -331,7 +341,7 @@ STObject::getText() const
 
         ret += elem->getText();
     }
-    ret += "}";
+    ret += '}';
     return ret;
 }
 
@@ -359,7 +369,7 @@ STObject::isEquivalent(STBase const& t) const
     });
 }
 
-uint256
+UInt256
 STObject::getHash(HashPrefix prefix) const
 {
     Serializer s;
@@ -368,7 +378,7 @@ STObject::getHash(HashPrefix prefix) const
     return s.getSHA512Half();
 }
 
-uint256
+UInt256
 STObject::getSigningHash(HashPrefix prefix) const
 {
     Serializer s;
@@ -597,25 +607,25 @@ STObject::getFieldU64(SField const& field) const
     return getFieldByValue<STUInt64>(field);
 }
 
-uint128
+UInt128
 STObject::getFieldH128(SField const& field) const
 {
     return getFieldByValue<STUInt128>(field);
 }
 
-uint160
+UInt160
 STObject::getFieldH160(SField const& field) const
 {
     return getFieldByValue<STUInt160>(field);
 }
 
-uint192
+UInt192
 STObject::getFieldH192(SField const& field) const
 {
     return getFieldByValue<STUInt192>(field);
 }
 
-uint256
+UInt256
 STObject::getFieldH256(SField const& field) const
 {
     return getFieldByValue<STUInt256>(field);
@@ -740,19 +750,19 @@ STObject::setFieldU64(SField const& field, std::uint64_t v)
 }
 
 void
-STObject::setFieldH128(SField const& field, uint128 const& v)
+STObject::setFieldH128(SField const& field, UInt128 const& v)
 {
     setFieldUsingSetValue<STUInt128>(field, v);
 }
 
 void
-STObject::setFieldH192(SField const& field, uint192 const& v)
+STObject::setFieldH192(SField const& field, UInt192 const& v)
 {
     setFieldUsingSetValue<STUInt192>(field, v);
 }
 
 void
-STObject::setFieldH256(SField const& field, uint256 const& v)
+STObject::setFieldH256(SField const& field, UInt256 const& v)
 {
     setFieldUsingSetValue<STUInt256>(field, v);
 }

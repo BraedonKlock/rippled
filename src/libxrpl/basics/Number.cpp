@@ -1,3 +1,4 @@
+// cspell:words overcorrects
 #include <xrpl/basics/Number.h>
 
 #include <xrpl/basics/contract.h>
@@ -19,11 +20,11 @@
 #ifdef _MSC_VER
 #pragma message("Using boost::multiprecision::uint128_t and int128_t")
 #include <boost/multiprecision/cpp_int.hpp>
-using uint128_t = boost::multiprecision::uint128_t;
-using int128_t = boost::multiprecision::int128_t;
+using UInt128T = boost::multiprecision::uint128_t;
+using Int128T = boost::multiprecision::int128_t;
 #else   // !defined(_MSC_VER)
-using uint128_t = __uint128_t;
-using int128_t = __int128_t;
+using UInt128T = __uint128_t;
+using Int128T = __int128_t;
 #endif  // !defined(_MSC_VER)
 
 namespace xrpl {
@@ -104,7 +105,7 @@ MantissaRange::Access::mantissaRange(MantissaScale scale)
     // LargeLegacy
     static_assert(isPowerOfTen(kLegacy.min));
     static_assert(kLegacy.min == 1'000'000'000'000'000'000ULL);
-    static_assert(kLegacy.max == rep(9'999'999'999'999'999'999ULL));
+    static_assert(kLegacy.max == Rep(9'999'999'999'999'999'999ULL));
     static_assert(kLegacy.log == 18);
     static_assert(kLegacy.min < Number::kMaxRep);
     static_assert(kLegacy.max > Number::kMaxRep);
@@ -113,7 +114,7 @@ MantissaRange::Access::mantissaRange(MantissaScale scale)
     // Large320
     static_assert(isPowerOfTen(kLarge320.min));
     static_assert(kLarge320.min == 1'000'000'000'000'000'000ULL);
-    static_assert(kLarge320.max == rep(9'999'999'999'999'999'999ULL));
+    static_assert(kLarge320.max == Rep(9'999'999'999'999'999'999ULL));
     static_assert(kLarge320.log == 18);
     static_assert(kLarge320.min < Number::kMaxRep);
     static_assert(kLarge320.max > Number::kMaxRep);
@@ -122,7 +123,7 @@ MantissaRange::Access::mantissaRange(MantissaScale scale)
     // Large330
     static_assert(isPowerOfTen(kLarge330.min));
     static_assert(kLarge330.min == 1'000'000'000'000'000'000ULL);
-    static_assert(kLarge330.max == rep(9'999'999'999'999'999'999ULL));
+    static_assert(kLarge330.max == Rep(9'999'999'999'999'999'999ULL));
     static_assert(kLarge330.log == 18);
     static_assert(kLarge330.min < Number::kMaxRep);
     static_assert(kLarge330.max > Number::kMaxRep);
@@ -162,7 +163,7 @@ Number::setMantissaScale(MantissaRange::MantissaScale scale)
 // Derived from Hacker's Delight Second Edition Chapter 10
 // by Henry S. Warren, Jr.
 static inline unsigned
-divu10(uint128_t& u)
+divu10(UInt128T& u)
 {
     // q = u * 0.75
     auto q = (u >> 1) + (u >> 2);
@@ -177,14 +178,14 @@ divu10(uint128_t& u)
     // r = u - q * 10  approximately == u % 10
     auto r = static_cast<unsigned>(u - ((q << 3) + (q << 1)));
     // correction c is 1 if r >= 10 else 0
-    auto c = (r + 6) >> 4;
+    auto const c = (r + 6) >> 4;
     u = q + c;
     r -= c * 10;
     return r;
 }
 
 template <class T>
-concept UnsignedMantissa = std::is_unsigned_v<T> || std::is_same_v<T, uint128_t>;
+concept UnsignedMantissa = std::is_unsigned_v<T> || std::is_same_v<T, UInt128T>;
 
 /**
  * Guard
@@ -223,13 +224,13 @@ class Number::Guard
     std::uint8_t sbit_ : 1 {0};  // the sign of the guard digits
 
 public:
-    internalrep const minMantissa;
-    internalrep const maxMantissa;
+    InternalRep const minMantissa;
+    InternalRep const maxMantissa;
     MantissaRange::CuspRoundingFix const cuspRoundingFix;
 
     explicit Guard(
-        internalrep const& minMantissa,
-        internalrep const& maxMantissa,
+        InternalRep const& minMantissa,
+        InternalRep const& maxMantissa,
         MantissaRange::CuspRoundingFix cuspRoundingFix)
         : minMantissa(minMantissa), maxMantissa(maxMantissa), cuspRoundingFix(cuspRoundingFix)
     {
@@ -260,6 +261,11 @@ public:
     unsigned
     pop() noexcept;
 
+    // if true, there are no recoverable digits in the guard, though there may be dropped digits
+    // (xbit_)
+    [[nodiscard]] bool
+    unrecoverable() const noexcept;
+
     // if true, there are no digits in the guard, including dropped digits (xbit_)
     [[nodiscard]] bool
     empty() const noexcept;
@@ -277,6 +283,17 @@ public:
     void
     doDropDigit(T& mantissa, int& exponent) noexcept;
 
+    /**
+     * Drop a digit from the mantissa, and increment the exponent, storing the dropped digit in
+     * this Guard.
+     *
+     * If a drop will not do anything meaningful (there are no recoverable digits in the guard, and
+     * the mantissa is 0), and if targetExponent > exponent, simply set exponent to targetExponent.
+     */
+    template <class T>
+    void
+    doDropDigitWithTarget(T& mantissa, int& exponent, int const targetExponent) noexcept;
+
     // Modify the result to the correctly rounded value
     template <UnsignedMantissa T>
     void
@@ -289,7 +306,7 @@ public:
 
     // Modify the result to the correctly rounded value
     void
-    doRound(rep& drops, std::string location) const;
+    doRound(Rep& drops, std::string location) const;
 
 private:
     template <UnsignedMantissa T>
@@ -375,9 +392,15 @@ Number::Guard::pop() noexcept
 }
 
 inline bool
+Number::Guard::unrecoverable() const noexcept
+{
+    return digits_ == 0;
+}
+
+inline bool
 Number::Guard::empty() const noexcept
 {
-    return digits_ == 0 && !xbit_;
+    return unrecoverable() && !xbit_;
 }
 
 template <class T>
@@ -392,13 +415,32 @@ Number::Guard::doDropDigit(T& mantissa, int& exponent) noexcept
 // Use the divu10 optimization for uint128s
 template <>
 void
-Number::Guard::doDropDigit<uint128_t>(uint128_t& mantissa, int& exponent) noexcept
+Number::Guard::doDropDigit<UInt128T>(UInt128T& mantissa, int& exponent) noexcept
 {
     // The following is optimization for:
     // push(static_cast<unsigned>(mantissa % 10));
     // mantissa /= 10;
     push(divu10(mantissa));
     ++exponent;
+}
+
+template <class T>
+void
+Number::Guard::doDropDigitWithTarget(T& mantissa, int& exponent, int const targetExponent) noexcept
+{
+    XRPL_ASSERT(
+        exponent < targetExponent, "xrpl::Number::Guard::doDropDigitWithTarget : something to do");
+    while (exponent < targetExponent)
+    {
+        if (mantissa == 0 && unrecoverable())
+        {
+            // No number of dropped digits is going to change anything except the exponent at this
+            // point, so just jump to the result
+            exponent = targetExponent;
+            return;
+        }
+        doDropDigit(mantissa, exponent);
+    }
 }
 
 template <UnsignedMantissa T>
@@ -496,7 +538,7 @@ Number::Guard::round() const noexcept
     }
 
     XRPL_ASSERT(
-        mode == RoundingMode::ToNearest, "xrpl::Number::Guard::Round : fallthrough to ToNearest");
+        mode == RoundingMode::ToNearest, "xrpl::Number::Guard::round : fallthrough to ToNearest");
     // assume round to nearest if mode is not one of the predefined values
     if (digits_ > 0x5000'0000'0000'0000)
         return Round::Up;
@@ -616,7 +658,7 @@ Number::Guard::doRoundDown(bool& negative, T& mantissa, int& exponent) const
 {
     // Do not pushOverflow here.
 
-    auto r = round();
+    auto const r = round();
     if (cuspRoundingFix >= MantissaRange::CuspRoundingFix::Enabled330)
     {
         // If there was any remainder, subtract 1 from the result. This is sufficient to get the
@@ -648,16 +690,16 @@ Number::Guard::doRoundDown(bool& negative, T& mantissa, int& exponent) const
 
 // Modify the result to the correctly rounded value
 void
-Number::Guard::doRound(rep& drops, std::string location) const
+Number::Guard::doRound(Rep& drops, std::string location) const
 {
     // Do not pushOverflow here.
 
-    auto r = round();
+    auto const r = round();
     if (r == Round::Up || (r == Round::Even && (drops & 1) == 1))
     {
         if (drops >= kMaxRep)
         {
-            static_assert(sizeof(internalrep) == sizeof(rep));
+            static_assert(sizeof(InternalRep) == sizeof(Rep));
             // This should be impossible, because it's impossible to represent
             // "kMaxRep + 0.6" in Number, regardless of the scale. There aren't
             // enough digits available. You'd either get a mantissa of "kMaxRep"
@@ -680,23 +722,23 @@ Number::Guard::doRound(rep& drops, std::string location) const
 // negative, returns the positive value. This takes a little extra work because
 // converting std::numeric_limits<std::int64_t>::min() flirts with UB, and can
 // vary across compilers.
-Number::internalrep
-Number::externalToInternal(rep mantissa)
+Number::InternalRep
+Number::externalToInternal(Rep mantissa)
 {
     // If the mantissa is already positive, just return it
     if (mantissa >= 0)
         return mantissa;
     // If the mantissa is negative, but fits within the positive range of rep,
     // return it negated
-    if (mantissa >= -std::numeric_limits<rep>::max())
+    if (mantissa >= -std::numeric_limits<Rep>::max())
         return -mantissa;
 
     // If the mantissa doesn't fit within the positive range, convert to
     // int128_t, negate that, and cast it back down to the internalrep
     // In practice, this is only going to cover the case of
     // std::numeric_limits<rep>::min().
-    int128_t const temp = mantissa;
-    return static_cast<internalrep>(-temp);
+    Int128T const temp = mantissa;
+    return static_cast<InternalRep>(-temp);
 }
 
 Number
@@ -712,8 +754,8 @@ doNormalize(
     bool& negative,
     T& mantissa,
     int& exponent,
-    MantissaRange::rep const& minMantissa,
-    MantissaRange::rep const& maxMantissa,
+    MantissaRange::Rep const& minMantissa,
+    MantissaRange::Rep const& maxMantissa,
     MantissaRange::CuspRoundingFix cuspRoundingFix,
     bool dropped)
 {
@@ -793,12 +835,12 @@ doNormalize(
 
 template <>
 void
-Number::normalize<uint128_t>(
+Number::normalize<UInt128T>(
     bool& negative,
-    uint128_t& mantissa,
+    UInt128T& mantissa,
     int& exponent,
-    internalrep const& minMantissa,
-    internalrep const& maxMantissa,
+    InternalRep const& minMantissa,
+    InternalRep const& maxMantissa,
     MantissaRange::CuspRoundingFix cuspRoundingFix)
 {
     // Not used by every compiler version, and thus not necessarily
@@ -814,8 +856,8 @@ Number::normalize<unsigned long long>(
     bool& negative,
     unsigned long long& mantissa,
     int& exponent,
-    internalrep const& minMantissa,
-    internalrep const& maxMantissa,
+    InternalRep const& minMantissa,
+    InternalRep const& maxMantissa,
     MantissaRange::CuspRoundingFix cuspRoundingFix)
 {
     // Not used by every compiler version, and thus not necessarily
@@ -831,8 +873,8 @@ Number::normalize<unsigned long>(
     bool& negative,
     unsigned long& mantissa,
     int& exponent,
-    internalrep const& minMantissa,
-    internalrep const& maxMantissa,
+    InternalRep const& minMantissa,
+    InternalRep const& maxMantissa,
     MantissaRange::CuspRoundingFix cuspRoundingFix)
 {
     doNormalize(negative, mantissa, exponent, minMantissa, maxMantissa, cuspRoundingFix, false);
@@ -901,11 +943,11 @@ Number::operator+=(Number const& y)
     // Need to use uint128_t, because large mantissas can overflow when added
     // together.
     bool xn = negative_;
-    uint128_t xm = mantissa_;
+    UInt128T xm = mantissa_;
     auto xe = exponent_;
 
     bool const yn = y.negative_;
-    uint128_t ym = y.mantissa_;
+    UInt128T ym = y.mantissa_;
     auto ye = y.exponent_;
     Guard g(kRange);
 
@@ -919,7 +961,7 @@ Number::operator+=(Number const& y)
     // Bring the exponents of both values into agreement, so the mantissas are on the same scale
     //   and can be added directly together.
 
-    auto const upperLimit = static_cast<uint128_t>(g.minMantissa) * 1000;
+    auto const upperLimit = static_cast<UInt128T>(g.minMantissa) * 1000;
     // For the "adjust" lambda
     // expandM / expandE: The values for which the mantissa will be expanded, and the exponent
     //  decreased to match. Mantissa won't be expanded beyond upperLimit.
@@ -927,7 +969,8 @@ Number::operator+=(Number const& y)
     // shrinkM / shrinkE: The values for which the mantissa will be shrunk, and exponent increased
     //  to match, if necessary.
     auto const adjust = [&g, &upperLimit](
-                            uint128_t& expandM, int& expandE, uint128_t& shrinkM, int& shrinkE) {
+                            UInt128T& expandM, int& expandE, UInt128T& shrinkM, int& shrinkE) {
+        XRPL_ASSERT(shrinkE < expandE, "xrpl::Number::operator+= : exponents ordered correctly");
         // Adjust up and down until the exponents match
         if (g.cuspRoundingFix == MantissaRange::CuspRoundingFix::Enabled330)
         {
@@ -935,6 +978,8 @@ Number::operator+=(Number const& y)
             // 1. First, shrink the mantissa of shrinkM/shrinkE while shrinkM ends in 0.
             while (shrinkE < expandE && shrinkM % 10 == 0)
             {
+                // Don't use doDropDigitWithTarget here, because the loop will stop before the
+                // mantissa gets to 0.
                 g.doDropDigit(shrinkM, shrinkE);
             }
 
@@ -950,10 +995,11 @@ Number::operator+=(Number const& y)
 
         // 3. Finally, shrink the mantissa of shrinkM/shrinkE until the exponents match. Any removed
         // digits will be put into the Guard. This is the only step for non-Enabled330 modes.
-        while (shrinkE < expandE)
+        if (shrinkE < expandE)
         {
-            g.doDropDigit(shrinkM, shrinkE);
+            g.doDropDigitWithTarget(shrinkM, shrinkE, expandE);
         }
+        XRPL_ASSERT(shrinkE == expandE, "xrpl::Number::operator+= : exponents are equal");
     };
 
     // Shrink the mantissa and raise the exponent of the value with the lower exponent. Store any
@@ -972,13 +1018,14 @@ Number::operator+=(Number const& y)
 
         adjust(xm, xe, ym, ye);
     }
-    else if (g.cuspRoundingFix == MantissaRange::CuspRoundingFix::Enabled330)
+    else if (
+        g.cuspRoundingFix == MantissaRange::CuspRoundingFix::Enabled330 &&
+        ((xm < ym && xn) || (ym < xm && yn)))
     {
         // Both values have the same exponent.
         // Set the sign of the Guard based on the sign of the Number with the smallest
         // unsigned _mantissa_
-        if ((xm < ym && xn) || (ym < xm && yn))
-            g.setNegative();
+        g.setNegative();
     }
 
     if (xn == yn)
@@ -996,7 +1043,7 @@ Number::operator+=(Number const& y)
             // round.
             XRPL_ASSERT(
                 xm > maxMantissa || g.empty(),
-                "xrpl::Number::operator+ : rounding state expected after add");
+                "xrpl::Number::operator+= : rounding state expected after add");
         }
         else
         {
@@ -1038,7 +1085,7 @@ Number::operator+=(Number const& y)
             }
             XRPL_ASSERT(
                 xm > maxMantissa || g.empty(),
-                "xrpl::Number::operator+ : rounding state expected after subtract");
+                "xrpl::Number::operator+= : rounding state expected after subtract");
         }
         else
         {
@@ -1077,7 +1124,7 @@ Number::operator+=(Number const& y)
         cuspRoundingFix,
         cuspRoundingFix == MantissaRange::CuspRoundingFix::Enabled330 && !g.empty());
     negative_ = xn;
-    mantissa_ = static_cast<internalrep>(xm);
+    mantissa_ = static_cast<InternalRep>(xm);
     exponent_ = xe;
     XRPL_ASSERT(isnormal(), "xrpl::Number::operator+= : result is normal");
     return *this;
@@ -1101,17 +1148,17 @@ Number::operator*=(Number const& y)
 
     bool const xn = negative_;
     int const xs = xn ? -1 : 1;
-    internalrep xm = mantissa_;
+    InternalRep xm = mantissa_;
     auto xe = exponent_;
 
     bool const yn = y.negative_;
     int const ys = yn ? -1 : 1;
-    internalrep const ym = y.mantissa_;
-    auto ye = y.exponent_;
+    InternalRep const ym = y.mantissa_;
+    auto const ye = y.exponent_;
 
-    auto zm = uint128_t(xm) * uint128_t(ym);
+    auto zm = UInt128T(xm) * UInt128T(ym);
     auto ze = xe + ye;
-    auto zs = xs * ys;
+    auto const zs = xs * ys;
     bool zn = (zs == -1);
     Guard g(kRange);
     if (zn)
@@ -1126,7 +1173,7 @@ Number::operator*=(Number const& y)
         g.doDropDigit(zm, ze);
     }
 
-    xm = static_cast<internalrep>(zm);
+    xm = static_cast<InternalRep>(zm);
     xe = ze;
     g.doRoundUp(zn, xm, xe, "Number::multiplication overflow : exponent is " + std::to_string(xe));
     negative_ = zn;
@@ -1156,14 +1203,14 @@ Number::operator/=(Number const& y)
 
     bool const np = negative_;
     int const ns = (np ? -1 : 1);
-    auto nm = mantissa_;
-    auto ne = exponent_;
+    auto const nm = mantissa_;
+    auto const ne = exponent_;
 
     bool const dp = y.negative_;
     int const ds = (dp ? -1 : 1);
     // Create the denominator as 128-bit unsigned, since that's what we
     // need to work with.
-    auto const dm = static_cast<uint128_t>(y.mantissa_);
+    auto const dm = static_cast<UInt128T>(y.mantissa_);
     auto const de = y.exponent_;
 
     auto const& range = kRange.get();
@@ -1230,9 +1277,9 @@ Number::operator/=(Number const& y)
     // Stage 1: Do the initial division with a factor of 10^17.
     auto constexpr factorExponent = 17;
 
-    uint128_t constexpr f = kPowerOfTen[factorExponent];
+    UInt128T constexpr f = kPowerOfTen[factorExponent];
 
-    auto const numerator = uint128_t(nm) * f;
+    auto const numerator = UInt128T(nm) * f;
 
     auto zm = numerator / dm;
     auto ze = ne - de - factorExponent;
@@ -1272,7 +1319,7 @@ Number::operator/=(Number const& y)
         // If remainder is zero, we can skip this stage entirely because
         // the first stage gave an exact answer.
         auto constexpr correctionExponent = 5;
-        uint128_t constexpr correctionFactor = kPowerOfTen[correctionExponent];
+        UInt128T constexpr correctionFactor = kPowerOfTen[correctionExponent];
         static_assert(factorExponent + correctionExponent == 22);
 
         auto const remainder = (numerator % dm);
@@ -1310,7 +1357,7 @@ Number::operator/=(Number const& y)
     }
     doNormalize(zp, zm, ze, minMantissa, maxMantissa, cuspRoundingFix, dropped);
     negative_ = zp;
-    mantissa_ = static_cast<internalrep>(zm);
+    mantissa_ = static_cast<InternalRep>(zm);
     exponent_ = ze;
     XRPL_ASSERT_PARTS(isnormal(), "xrpl::Number::operator/=", "result is normalized");
 
@@ -1318,9 +1365,9 @@ Number::operator/=(Number const& y)
 }
 
 Number::
-operator rep() const
+operator Rep() const
 {
-    rep drops = mantissa();
+    Rep drops = mantissa();
     int offset = exponent();
     Guard g(kRange);
     if (drops != 0)
@@ -1330,9 +1377,10 @@ operator rep() const
             g.setNegative();
             drops = -drops;
         }
-        while (offset < 0)
+        if (offset < 0)
         {
-            g.doDropDigit(drops, offset);
+            g.doDropDigitWithTarget(drops, offset, 0);
+            XRPL_ASSERT(offset == 0, "xrpl::Number::operator rep() : exponents are equal");
         }
         for (; offset > 0; --offset)
         {
@@ -1355,7 +1403,7 @@ Number::truncate() const noexcept
     while (ret.exponent_ < 0 && ret.mantissa_ != 0)
     {
         ret.exponent_ += 1;
-        ret.mantissa_ /= rep(10);
+        ret.mantissa_ /= Rep(10);
     }
     // We are guaranteed that normalize() will never throw an exception
     // because exponent is either negative or zero at this point.
@@ -1511,7 +1559,7 @@ root(Number f, unsigned d)
     // Scale f into the range (0, 1) such that f's exponent is a multiple of d
     auto e = f.exponent_ + Number::mantissaLog() + 1;
     auto const di = static_cast<int>(d);
-    auto ex = [e = e, di = di]()  // Euclidean remainder of e/d
+    auto const ex = [e = e, di = di]  // Euclidean remainder of e/d
     {
         int const k = (e >= 0 ? e : e - (di - 1)) / di;
         int const k2 = e - (k * di);
@@ -1616,7 +1664,7 @@ power(Number const& f, unsigned n, unsigned d)
 
     if (f == one)
         return f;
-    auto g = std::gcd(n, d);
+    auto const g = std::gcd(n, d);
     if (g == 0)
         throw std::overflow_error("Number::power nan");
     if (d == 0)

@@ -1,12 +1,11 @@
+// cspell:words callgraph
 #include <xrpld/app/ledger/InboundLedgers.h>
 
 #include <xrpld/app/ledger/InboundLedger.h>
-#include <xrpld/app/ledger/LedgerMaster.h>
-#include <xrpld/app/ledger/LedgerNodeHelpers.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerSet.h>
 
-#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/DecayingSample.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/UnorderedContainers.h>
@@ -21,10 +20,8 @@
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
-#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/NetworkOPs.h>
-#include <xrpl/shamap/SHAMapTreeNode.h>
 
 #include <xrpl.pb.h>
 
@@ -48,7 +45,7 @@ private:
     Application& app_;
     std::mutex fetchRateMutex_;
     // measures ledgers per second, constants are important
-    DecayWindow<30, clock_type> fetchRate_;
+    DecayWindow<30, ClockType> fetchRate_;
     beast::Journal const j_;
 
 public:
@@ -57,8 +54,8 @@ public:
 
     InboundLedgersImp(
         Application& app,
-        clock_type& clock,
-        beast::insight::Collector::ptr const& collector,
+        ClockType& clock,
+        beast::insight::Collector::Ptr const& collector,
         std::unique_ptr<PeerSetBuilder> peerSetBuilder)
         : app_(app)
         , fetchRate_(clock.now())
@@ -74,9 +71,9 @@ public:
      * @callgraph
      */
     std::shared_ptr<Ledger const>
-    acquire(uint256 const& hash, std::uint32_t seq, InboundLedger::Reason reason) override
+    acquire(UInt256 const& hash, std::uint32_t seq, InboundLedger::Reason reason) override
     {
-        auto doAcquire = [&, seq, reason]() -> std::shared_ptr<Ledger const> {
+        auto const doAcquire = [&, seq, reason] -> std::shared_ptr<Ledger const> {
             XRPL_ASSERT(
                 hash.isNonZero(), "xrpl::InboundLedgersImp::acquire::doAcquire : nonzero hash");
 
@@ -94,7 +91,7 @@ public:
                     return {};
                 }
 
-                auto it = ledgers_.find(hash);
+                auto const it = ledgers_.find(hash);
                 if (it != ledgers_.end())
                 {
                     isNew = false;
@@ -129,7 +126,7 @@ public:
     }
 
     void
-    acquireAsync(uint256 const& hash, std::uint32_t seq, InboundLedger::Reason reason) override
+    acquireAsync(UInt256 const& hash, std::uint32_t seq, InboundLedger::Reason reason) override
     {
         std::unique_lock lock(acquiresMutex_);
         try
@@ -153,7 +150,7 @@ public:
     }
 
     std::shared_ptr<InboundLedger>
-    find(uint256 const& hash) override
+    find(UInt256 const& hash) override
     {
         XRPL_ASSERT(hash.isNonZero(), "xrpl::InboundLedgersImp::find : nonzero input");
 
@@ -162,7 +159,7 @@ public:
         {
             ScopedLockType const sl(lock_);
 
-            auto it = ledgers_.find(hash);
+            auto const it = ledgers_.find(hash);
             if (it != ledgers_.end())
             {
                 ret = it->second;
@@ -172,58 +169,39 @@ public:
         return ret;
     }
 
-    /*
-    This gets called when
-        "We got some data from an inbound ledger"
-
-    inboundLedgerTrigger:
-      "What do we do with this partial data?"
-      Figures out what to do with the responses to our requests for information.
-
-    */
-    // means "We got some data from an inbound ledger"
-
     // VFALCO TODO Remove the dependency on the Peer object.
-    /**
-     * We received a TMLedgerData from a peer.
-     */
     bool
     gotLedgerData(
         LedgerHash const& hash,
         std::shared_ptr<Peer> peer,
         std::shared_ptr<protocol::TMLedgerData> packet) override
     {
-        if (auto ledger = find(hash))
+        if (auto const ledger = find(hash))
         {
             JLOG(j_.trace()) << "Got data (" << packet->nodes().size()
                              << ") for acquiring ledger: " << hash;
 
+            // The data is used whether or not it answers a request.
+            bool const requested{consumeLedgerDataRequest(*peer, hash)};
+
             // Stash the data for later processing and see if we need to
             // dispatch
-            if (ledger->gotData(std::weak_ptr<Peer>(peer), packet))
+            if (ledger->gotData(std::weak_ptr<Peer>(peer), packet, requested))
             {
                 app_.getJobQueue().addJob(
-                    JtLedgerData, "ProcessLData", [ledger]() { ledger->runData(); });
+                    JtLedgerData, "ProcessLData", [ledger] { ledger->runData(); });
             }
 
             return true;
         }
 
-        JLOG(j_.trace()) << "Got data for ledger " << hash << " which we're no longer acquiring";
-
-        // If it's state node data, stash it because it still might be
-        // useful.
-        if (packet->type() == protocol::liAS_NODE)
-        {
-            app_.getJobQueue().addJob(
-                JtLedgerData, "GotStaleData", [this, packet]() { gotStaleData(packet); });
-        }
-
+        JLOG(j_.trace()) << "Discarded data for ledger " << hash
+                         << " which we're no longer acquiring";
         return false;
     }
 
     void
-    logFailure(uint256 const& h, std::uint32_t seq) override
+    logFailure(UInt256 const& h, std::uint32_t seq) override
     {
         ScopedLockType const sl(lock_);
 
@@ -231,43 +209,12 @@ public:
     }
 
     bool
-    isFailure(uint256 const& h) override
+    isFailure(UInt256 const& h) override
     {
         ScopedLockType const sl(lock_);
 
         beast::expire(recentFailures_, kReacquireInterval);
         return recentFailures_.find(h) != recentFailures_.end();
-    }
-
-    /**
-     * We got some data for a ledger we are no longer acquiring Since we paid
-     * the price to receive it, we might as well stash it in case we need it.
-     *
-     * Nodes are received in wire format and must be stashed/hashed in prefix
-     * format
-     */
-    void
-    gotStaleData(std::shared_ptr<protocol::TMLedgerData> packetPtr) override
-    {
-        Serializer s;
-        try
-        {
-            for (auto const& ledgerNode : packetPtr->nodes())
-            {
-                auto const treeNode = getTreeNode(ledgerNode.nodedata());
-                if (!treeNode)
-                    return;
-
-                s.erase();
-                treeNode->serializeWithPrefix(s);
-
-                app_.getLedgerMaster().addFetchPack(
-                    treeNode->getHash().asUInt256(), std::make_shared<Blob>(s.begin(), s.end()));
-            }
-        }
-        catch (std::exception const&)  // NOLINT(bugprone-empty-catch)
-        {
-        }
     }
 
     void
@@ -286,7 +233,7 @@ public:
         return 60 * fetchRate_.value(clock_.now());
     }
 
-    // Should only be called with an inboundledger that has
+    // Should only be called with an InboundLedger that has
     // a reason of history
     void
     onLedgerFetched() override
@@ -300,7 +247,7 @@ public:
     {
         json::Value ret(json::ValueType::Object);
 
-        std::vector<std::pair<uint256, std::shared_ptr<InboundLedger>>> acqs;
+        std::vector<std::pair<UInt256, std::shared_ptr<InboundLedger>>> acqs;
 
         {
             ScopedLockType const sl(lock_);
@@ -430,22 +377,22 @@ public:
     }
 
 private:
-    clock_type& clock_;
+    ClockType& clock_;
 
     using ScopedLockType = std::unique_lock<std::recursive_mutex>;
     std::recursive_mutex lock_;
 
     bool stopping_ = false;
-    using MapType = hash_map<uint256, std::shared_ptr<InboundLedger>>;
+    using MapType = HashMap<UInt256, std::shared_ptr<InboundLedger>>;
     MapType ledgers_;
 
-    beast::aged_map<uint256, std::uint32_t> recentFailures_;
+    beast::AgedMap<UInt256, std::uint32_t> recentFailures_;
 
     beast::insight::Counter counter_;
 
     std::unique_ptr<PeerSetBuilder> peerSetBuilder_;
 
-    std::set<uint256> pendingAcquires_;
+    std::set<UInt256> pendingAcquires_;
     std::mutex acquiresMutex_;
 };
 
@@ -454,8 +401,8 @@ private:
 std::unique_ptr<InboundLedgers>
 makeInboundLedgers(
     Application& app,
-    InboundLedgers::clock_type& clock,
-    beast::insight::Collector::ptr const& collector)
+    InboundLedgers::ClockType& clock,
+    beast::insight::Collector::Ptr const& collector)
 {
     return std::make_unique<InboundLedgersImp>(app, clock, collector, makePeerSetBuilder(app));
 }

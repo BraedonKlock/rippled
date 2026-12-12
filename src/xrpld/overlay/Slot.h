@@ -1,3 +1,4 @@
+// cspell:words milsec
 #pragma once
 
 #include <xrpld/core/Config.h>
@@ -31,6 +32,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace xrpl::reduce_relay {
@@ -75,17 +77,17 @@ public:
      * Squelch handler
      * @param validator Public key of the source validator
      * @param id Peer's id to squelch
-     * @param duration Squelch duration in seconds
+     * @param duration Squelch duration
      */
     virtual void
-    squelch(PublicKey const& validator, Peer::id_t id, std::uint32_t duration) const = 0;
+    squelch(PublicKey const& validator, Peer::ID id, std::chrono::seconds duration) const = 0;
     /**
      * Unsquelch handler
      * @param validator Public key of the source validator
      * @param id Peer's id to unsquelch
      */
     virtual void
-    unsquelch(PublicKey const& validator, Peer::id_t id) const = 0;
+    unsquelch(PublicKey const& validator, Peer::ID id) const = 0;
 };
 
 /**
@@ -103,11 +105,11 @@ class Slot final
 {
 private:
     friend class Slots<ClockType>;
-    using id_t = Peer::id_t;
-    using time_point = ClockType::time_point;
+    using ID = Peer::ID;
+    using TimePoint = ClockType::time_point;
 
     // a callback to report ignored squelches
-    using ignored_squelch_callback = std::function<void()>;
+    using IgnoredSquelchCallback = std::function<void()>;
 
     /**
      * Constructor
@@ -136,7 +138,11 @@ private:
      * considered peers, and call squelch handler for each peer, which is not
      * selected and not already in Squelched state. Set the state for those
      * peers to Squelched and reset the count of all peers. Set slot's state to
-     * Selected. Message count is not updated when the slot is in Selected
+     * Selected. The squelch handler is called after the slot reached the
+     * Selected state and the iteration over the peers is done, so a handler
+     * that removes peers from the slot runs against a settled map. A peer is
+     * notified only while the slot is still Selected and the peer is still
+     * Squelched. Message count is not updated when the slot is in Selected
      * state.
      * @param validator Public key of the source validator
      * @param id Peer id which received the message
@@ -147,9 +153,9 @@ private:
     void
     update(
         PublicKey const& validator,
-        id_t id,
+        ID id,
         protocol::MessageType type,
-        ignored_squelch_callback callback);
+        IgnoredSquelchCallback callback);
 
     /**
      * Handle peer deletion when a peer disconnects.
@@ -163,12 +169,12 @@ private:
      *      disconnects
      */
     void
-    deletePeer(PublicKey const& validator, id_t id, bool erase);
+    deletePeer(PublicKey const& validator, ID id, bool erase);
 
     /**
      * Get the time of the last peer selection round
      */
-    [[nodiscard]] time_point const&
+    [[nodiscard]] TimePoint const&
     getLastSelected() const
     {
         return lastSelected_;
@@ -198,21 +204,23 @@ private:
     /**
      * Return selected peers
      */
-    [[nodiscard]] std::set<id_t>
+    [[nodiscard]] std::set<ID>
     getSelected() const;
 
     /**
      * Get peers info. Return map of peer's state, count, squelch
      * expiration milsec, and last message time milsec.
      */
-    [[nodiscard]] std::unordered_map<id_t, std::tuple<PeerState, uint16_t, uint32_t, uint32_t>>
+    [[nodiscard]] std::unordered_map<ID, std::tuple<PeerState, uint16_t, uint32_t, uint32_t>>
     getPeers() const;
 
     /**
      * Check if peers stopped relaying messages. If a peer is
      * selected peer then call unsquelch handler for all
      * currently squelched peers and switch the slot to
-     * Counting state.
+     * Counting state. The idle peers are collected first and
+     * handled after the iteration over the peers, so a handler
+     * that removes peers from the slot runs against a settled map.
      * @param validator Public key of the source validator
      */
     void
@@ -245,17 +253,17 @@ private:
      */
     struct PeerInfo
     {
-        PeerState state;         // peer's state
-        std::size_t count;       // message count
-        time_point expire;       // squelch expiration time
-        time_point lastMessage;  // time last message received
+        PeerState state;        // peer's state
+        std::size_t count;      // message count
+        TimePoint expire;       // squelch expiration time
+        TimePoint lastMessage;  // time last message received
     };
 
-    std::unordered_map<id_t, PeerInfo> peers_;  // peer's data
+    std::unordered_map<ID, PeerInfo> peers_;  // peer's data
 
     // pool of peers considered as the source of messages
     // from validator - peers that reached kMinMessageThreshold
-    std::unordered_set<id_t> considered_;
+    std::unordered_set<ID> considered_;
 
     // number of peers that reached kMaxMessageThreshold
     std::uint16_t reachedThreshold_{0};
@@ -277,34 +285,36 @@ void
 Slot<ClockType>::deleteIdlePeer(PublicKey const& validator)
 {
     using namespace std::chrono;
-    auto now = ClockType::now();
-    for (auto it = peers_.begin(); it != peers_.end();)
+    auto const now = ClockType::now();
+    // Collected first: deletePeer() may call the unsquelch handler, which may
+    // remove peers from peers_. That must not happen during the iteration.
+    std::vector<ID> idle;
+    for (auto const& [id, peer] : peers_)
     {
-        auto& peer = it->second;
-        auto id = it->first;
-        ++it;
         if (now - peer.lastMessage > kIdled)
         {
             JLOG(journal_.trace())
                 << "deleteIdlePeer: " << Slice(validator) << " " << id << " idled "
                 << duration_cast<seconds>(now - peer.lastMessage).count() << " selected "
                 << (peer.state == PeerState::Selected);
-            deletePeer(validator, id, false);
+            idle.push_back(id);
         }
     }
+    for (auto const id : idle)
+        deletePeer(validator, id, false);
 }
 
 template <typename ClockType>
 void
 Slot<ClockType>::update(
     PublicKey const& validator,
-    id_t id,
+    ID id,
     protocol::MessageType type,
-    ignored_squelch_callback callback)
+    IgnoredSquelchCallback callback)
 {
     using namespace std::chrono;
-    auto now = ClockType::now();
-    auto it = peers_.find(id);
+    auto const now = ClockType::now();
+    auto const it = peers_.find(id);
     // First message from this peer
     if (it == peers_.end())
     {
@@ -362,13 +372,13 @@ Slot<ClockType>::update(
         // If number of remaining peers != maxSelectedPeers_
         // then reset the Counting state and let deleteIdlePeer() handle
         // idled peers.
-        std::unordered_set<id_t> selected;
+        std::unordered_set<ID> selected;
         auto const consideredPoolSize = considered_.size();
         while (selected.size() != maxSelectedPeers_ && !considered_.empty())
         {
-            auto i = considered_.size() == 1 ? 0 : randInt(considered_.size() - 1);
-            auto it = std::next(considered_.begin(), i);
-            auto id = *it;
+            auto const i = considered_.size() == 1 ? 0 : randInt(considered_.size() - 1);
+            auto const it = std::next(considered_.begin(), i);
+            auto const id = *it;
             considered_.erase(it);
             auto const& itPeers = peers_.find(id);
             if (itPeers == peers_.end())
@@ -390,7 +400,7 @@ Slot<ClockType>::update(
 
         lastSelected_ = now;
 
-        auto s = selected.begin();
+        auto const s = selected.begin();
         JLOG(journal_.trace()) << "update: " << Slice(validator) << " " << id << " pool size "
                                << consideredPoolSize << " selected " << *s << " "
                                << *std::next(s, 1) << " " << *std::next(s, 2);
@@ -401,6 +411,9 @@ Slot<ClockType>::update(
         // squelch peers which are not selected and
         // not already squelched
         std::stringstream str;
+        // Squelched after the loop: the handler may remove peers from peers_.
+        // That must not happen during the iteration.
+        std::vector<std::pair<ID, std::chrono::seconds>> toSquelch;
         for (auto& [k, v] : peers_)
         {
             v.count = 0;
@@ -417,7 +430,7 @@ Slot<ClockType>::update(
                 std::chrono::seconds const duration =
                     getSquelchDuration(peers_.size() - maxSelectedPeers_);
                 v.expire = now + duration;
-                handler_.squelch(validator, k, duration.count());
+                toSquelch.emplace_back(k, duration);
             }
         }
         JLOG(journal_.trace()) << "update: squelching " << Slice(validator) << " " << id << " "
@@ -425,6 +438,16 @@ Slot<ClockType>::update(
         considered_.clear();
         reachedThreshold_ = 0;
         state_ = SlotState::Selected;
+        for (auto const& [k, duration] : toSquelch)
+        {
+            // A handler may have reset the slot or removed the peer.
+            if (state_ != SlotState::Selected)
+                break;
+            if (auto const it = peers_.find(k);
+                it == peers_.end() || it->second.state != PeerState::Squelched)
+                continue;
+            handler_.squelch(validator, k, duration);
+        }
     }
 }
 
@@ -444,17 +467,17 @@ Slot<ClockType>::getSquelchDuration(std::size_t npeers)
 
 template <typename ClockType>
 void
-Slot<ClockType>::deletePeer(PublicKey const& validator, id_t id, bool erase)
+Slot<ClockType>::deletePeer(PublicKey const& validator, ID id, bool erase)
 {
-    auto it = peers_.find(id);
+    auto const it = peers_.find(id);
     if (it != peers_.end())
     {
-        std::vector<Peer::id_t> toUnsquelch;
+        std::vector<Peer::ID> toUnsquelch;
 
         JLOG(journal_.trace()) << "deletePeer: " << Slice(validator) << " " << id << " selected "
                                << (it->second.state == PeerState::Selected) << " considered "
-                               << (considered_.contains(id)) << " erase " << erase;
-        auto now = ClockType::now();
+                               << considered_.contains(id) << " erase " << erase;
+        auto const now = ClockType::now();
         if (it->second.state == PeerState::Selected)
         {
             for (auto& [k, v] : peers_)
@@ -527,10 +550,10 @@ Slot<ClockType>::notInState(PeerState state) const
 }
 
 template <typename ClockType>
-std::set<Peer::id_t>
+std::set<Peer::ID>
 Slot<ClockType>::getSelected() const
 {
-    std::set<id_t> r;
+    std::set<ID> r;
     for (auto const& [id, info] : peers_)
     {
         if (info.state == PeerState::Selected)
@@ -540,12 +563,12 @@ Slot<ClockType>::getSelected() const
 }
 
 template <typename ClockType>
-std::unordered_map<Peer::id_t, std::tuple<PeerState, uint16_t, uint32_t, uint32_t>>
+std::unordered_map<Peer::ID, std::tuple<PeerState, uint16_t, uint32_t, uint32_t>>
 Slot<ClockType>::getPeers() const
 {
     using namespace std::chrono;
     auto r = std::
-        unordered_map<id_t, std::tuple<PeerState, std::uint16_t, std::uint32_t, std::uint32_t>>();
+        unordered_map<ID, std::tuple<PeerState, std::uint16_t, std::uint32_t, std::uint32_t>>();
 
     for (auto const& [id, info] : peers_)
     {
@@ -571,13 +594,38 @@ Slot<ClockType>::getPeers() const
 template <typename ClockType>
 class Slots final
 {
-    using time_point = ClockType::time_point;
-    using id_t = Peer::id_t;
-    using messages = beast::aged_unordered_map<
-        uint256,
-        std::unordered_set<Peer::id_t>,
-        ClockType,
-        HardenedHash<strong_hash>>;
+    using TimePoint = ClockType::time_point;
+    using ID = Peer::ID;
+
+    /**
+     * A recently received message. Every lookup first erases the records that
+     * are kIdled old or older.
+     *
+     * @code
+     *   peersWithMessage: message hash ──> MessageRecord
+     *                                        ├── validator (signed it)
+     *                                        └── peers     (sent it to us)
+     * @endcode
+     *
+     * @code
+     * // The relay records the signer before any copy can reach the slots.
+     * slots.recordSigner(key, validator);                     // {validator, {}}
+     * slots.updateSlotAndSquelch(key, peer, type, callback);  // {validator, {peer}}
+     * // The same copy from the same peer again is not counted.
+     * slots.updateSlotAndSquelch(key, peer, type, callback);
+     * @endcode
+     *
+     * @note Not thread-safe, like the rest of Slots. OverlayImpl reaches the
+     *     records only from its strand.
+     */
+    struct MessageRecord
+    {
+        PublicKey validator;           ///< Public key of the validator that signed the message
+        std::unordered_set<ID> peers;  ///< Peers the message was received from
+    };
+
+    using Messages =
+        beast::AgedUnorderedMap<UInt256, MessageRecord, ClockType, HardenedHash<StrongHash>>;
 
 public:
     /**
@@ -629,12 +677,12 @@ public:
      */
     void
     updateSlotAndSquelch(
-        uint256 const& key,
+        UInt256 const& key,
         PublicKey const& validator,
-        id_t id,
+        ID id,
         protocol::MessageType type)
     {
-        updateSlotAndSquelch(key, validator, id, type, []() {});
+        updateSlotAndSquelch(key, validator, id, type, [] {});
     }
 
     /**
@@ -647,11 +695,47 @@ public:
      */
     void
     updateSlotAndSquelch(
-        uint256 const& key,
+        UInt256 const& key,
         PublicKey const& validator,
-        id_t id,
+        ID id,
         protocol::MessageType type,
-        Slot<ClockType>::ignored_squelch_callback callback);
+        Slot<ClockType>::IgnoredSquelchCallback callback);
+
+    /**
+     * Records the validator that signed a message.
+     *
+     * A later copy of the message can then update the validator's slot by the
+     * message's hash alone. A message that already has a record keeps it. A
+     * record ages out kIdled after it is made. A zero hash is not recorded,
+     * like in addPeerMessage.
+     *
+     * @param key Message's hash
+     * @param validator Public key of the validator that signed the message
+     */
+    void
+    recordSigner(UInt256 const& key, PublicKey const& validator);
+
+    /**
+     * Calls Slot::update of the Slot of the validator recorded as the
+     * message's signer.
+     *
+     * Does nothing when the message has no record. That is the case once its
+     * record ages out. Records age on ClockType, which for UptimeClock ticks
+     * in whole seconds. So a record can age out up to a second before
+     * PeerImp's kIdled window closes, and a copy in that last second is not
+     * counted.
+     *
+     * @param key Message's hash
+     * @param id Id of the peer the message came from
+     * @param type Received protocol message type
+     * @param callback Called when the message came from a squelched peer
+     */
+    void
+    updateSlotAndSquelch(
+        UInt256 const& key,
+        ID id,
+        protocol::MessageType type,
+        Slot<ClockType>::IgnoredSquelchCallback callback);
 
     /**
      * Check if peers stopped relaying messages
@@ -699,7 +783,7 @@ public:
     /**
      * Get selected peers
      */
-    std::set<id_t>
+    std::set<ID>
     getSelected(PublicKey const& validator)
     {
         auto const& it = slots_.find(validator);
@@ -712,7 +796,7 @@ public:
      * Get peers info. Return map of peer's state, count, and squelch
      * expiration milliseconds.
      */
-    std::unordered_map<Peer::id_t, std::tuple<PeerState, uint16_t, uint32_t, std::uint32_t>>
+    std::unordered_map<Peer::ID, std::tuple<PeerState, uint16_t, uint32_t, std::uint32_t>>
     getPeers(PublicKey const& validator)
     {
         auto const& it = slots_.find(validator);
@@ -741,20 +825,59 @@ public:
      * @param erase If true then erase the peer
      */
     void
-    deletePeer(id_t id, bool erase);
+    deletePeer(ID id, bool erase);
 
 private:
     /**
-     * Add message/peer if have not seen this message
-     * from the peer. A message is aged after IDLED seconds.
-     * Return true if added
+     * Adds the peer to the message's record, unless the message already came
+     * from that peer. A new record names the validator as the signer. It
+     * records nothing for a zero key.
+     *
+     * @param key Message's hash
+     * @param validator Public key of the validator that signed the message
+     * @param id Id of the peer the message came from
+     * @return false if the peer is already in the message's record. True
+     *     otherwise. A zero key always gets true.
      */
     bool
-    addPeerMessage(uint256 const& key, id_t id);
+    addPeerMessage(UInt256 const& key, PublicKey const& validator, ID id);
+
+    /**
+     * Fails an assertion if a Slots entry point is entered while another one
+     * is still running. Slots is not re-entrant: the squelch handler is called
+     * from inside loops over slots_ and over a Slot's peers_, so a handler
+     * that calls back into Slots would modify a container while it is being
+     * iterated. The guard turns that into an assertion rather than undefined
+     * behaviour. Slots runs on one strand, so a plain bool is enough.
+     */
+    class ReentrancyGuard final
+    {
+    public:
+        explicit ReentrancyGuard(bool& active) : active_(active)
+        {
+            XRPL_ASSERT(
+                !active_.get(),
+                "xrpl::reduce_relay::Slots::ReentrancyGuard : Slots is not re-entered");
+            active_.get() = true;
+        }
+
+        ~ReentrancyGuard()
+        {
+            active_.get() = false;
+        }
+
+        ReentrancyGuard(ReentrancyGuard const&) = delete;
+        ReentrancyGuard&
+        operator=(ReentrancyGuard const&) = delete;
+
+    private:
+        std::reference_wrapper<bool> active_;
+    };
 
     std::atomic_bool reduceRelayReady_{false};
+    bool active_{false};
 
-    hash_map<PublicKey, Slot<ClockType>> slots_;
+    HashMap<PublicKey, Slot<ClockType>> slots_;
     SquelchHandler const& handler_;  // squelch/unsquelch handler
     Logs& logs_;
     beast::Journal const journal_;
@@ -762,30 +885,37 @@ private:
     bool const baseSquelchEnabled_;
     uint16_t const maxSelectedPeers_;
 
-    // Maintain aged container of message/peers. This is required
-    // to discard duplicate message from the same peer. A message
-    // is aged after IDLED seconds. A message received IDLED seconds
-    // after it was relayed is ignored by PeerImp.
-    inline static messages peersWithMessage{beast::getAbstractClock<ClockType>()};
+    /**
+     * Records of recently received messages, keyed by hash. Every lookup first
+     * erases the records that are kIdled old or older. The records count each
+     * message once per peer. They also give the signer of a copy known only by
+     * its hash. PeerImp passes on no copy that arrives kIdled or more after the
+     * message was relayed. PeerImp times that window with its stopwatch, but
+     * the records age on ClockType. With UptimeClock, which ticks in whole
+     * seconds, a record can be erased up to a second early. Shared by every
+     * Slots with the same clock type.
+     */
+    inline static Messages peersWithMessage{beast::getAbstractClock<ClockType>()};
 };
 
 template <typename ClockType>
 bool
-Slots<ClockType>::addPeerMessage(uint256 const& key, id_t id)
+Slots<ClockType>::addPeerMessage(UInt256 const& key, PublicKey const& validator, ID id)
 {
     beast::expire(peersWithMessage, reduce_relay::kIdled);
 
     if (key.isNonZero())
     {
-        auto it = peersWithMessage.find(key);
+        auto const it = peersWithMessage.find(key);
+
         if (it == peersWithMessage.end())
         {
             JLOG(journal_.trace()) << "addPeerMessage: new " << to_string(key) << " " << id;
-            peersWithMessage.emplace(key, std::unordered_set<id_t>{id});
+            peersWithMessage.emplace(key, MessageRecord{.validator = validator, .peers = {id}});
             return true;
         }
 
-        if (it->second.find(id) != it->second.end())
+        if (it->second.peers.contains(id))
         {
             JLOG(journal_.trace())
                 << "addPeerMessage: duplicate message " << to_string(key) << " " << id;
@@ -794,7 +924,7 @@ Slots<ClockType>::addPeerMessage(uint256 const& key, id_t id)
 
         JLOG(journal_.trace()) << "addPeerMessage: added " << to_string(key) << " " << id;
 
-        it->second.insert(id);
+        it->second.peers.insert(id);
     }
 
     return true;
@@ -802,26 +932,62 @@ Slots<ClockType>::addPeerMessage(uint256 const& key, id_t id)
 
 template <typename ClockType>
 void
-Slots<ClockType>::updateSlotAndSquelch(
-    uint256 const& key,
-    PublicKey const& validator,
-    id_t id,
-    protocol::MessageType type,
-    Slot<ClockType>::ignored_squelch_callback callback)
+Slots<ClockType>::recordSigner(UInt256 const& key, PublicKey const& validator)
 {
-    if (!addPeerMessage(key, id))
+    ReentrancyGuard const guard{active_};
+
+    beast::expire(peersWithMessage, reduce_relay::kIdled);
+
+    if (key.isNonZero())
+        peersWithMessage.emplace(key, MessageRecord{.validator = validator, .peers = {}});
+}
+
+template <typename ClockType>
+void
+Slots<ClockType>::updateSlotAndSquelch(
+    UInt256 const& key,
+    ID id,
+    protocol::MessageType type,
+    Slot<ClockType>::IgnoredSquelchCallback callback)
+{
+    beast::expire(peersWithMessage, reduce_relay::kIdled);
+
+    auto const record = peersWithMessage.find(key);
+
+    if (record == peersWithMessage.end())
         return;
 
-    auto it = slots_.find(validator);
+    // Copied, because the update below expires records. That can erase this
+    // one.
+    auto const validator = record->second.validator;
+    updateSlotAndSquelch(key, validator, id, type, std::move(callback));
+}
+
+template <typename ClockType>
+void
+Slots<ClockType>::updateSlotAndSquelch(
+    UInt256 const& key,
+    PublicKey const& validator,
+    ID id,
+    protocol::MessageType type,
+    Slot<ClockType>::IgnoredSquelchCallback callback)
+{
+    ReentrancyGuard const guard{active_};
+
+    if (!addPeerMessage(key, validator, id))
+        return;
+
+    auto const it = slots_.find(validator);
     if (it == slots_.end())
     {
         JLOG(journal_.trace()) << "updateSlotAndSquelch: new slot " << Slice(validator);
-        auto it = slots_
-                      .emplace(
-                          std::make_pair(
-                              validator,
-                              Slot<ClockType>(handler_, logs_.journal("Slot"), maxSelectedPeers_)))
-                      .first;
+        auto const it =
+            slots_
+                .emplace(
+                    std::make_pair(
+                        validator,
+                        Slot<ClockType>(handler_, logs_.journal("Slot"), maxSelectedPeers_)))
+                .first;
         it->second.update(validator, id, type, callback);
     }
     else
@@ -832,8 +998,10 @@ Slots<ClockType>::updateSlotAndSquelch(
 
 template <typename ClockType>
 void
-Slots<ClockType>::deletePeer(id_t id, bool erase)
+Slots<ClockType>::deletePeer(ID id, bool erase)
 {
+    ReentrancyGuard const guard{active_};
+
     for (auto& [validator, slot] : slots_)
         slot.deletePeer(validator, id, erase);
 }
@@ -842,7 +1010,9 @@ template <typename ClockType>
 void
 Slots<ClockType>::deleteIdlePeers()
 {
-    auto now = ClockType::now();
+    ReentrancyGuard const guard{active_};
+
+    auto const now = ClockType::now();
 
     for (auto it = slots_.begin(); it != slots_.end();)
     {

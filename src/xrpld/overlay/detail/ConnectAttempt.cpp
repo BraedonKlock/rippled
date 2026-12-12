@@ -48,13 +48,14 @@ namespace xrpl {
 ConnectAttempt::ConnectAttempt(
     Application& app,
     boost::asio::io_context& ioContext,
-    endpoint_type remoteEndpoint,
+    EndpointType remoteEndpoint,
     resource::Consumer usage,
-    shared_context const& context,
-    Peer::id_t id,
+    SharedContext const& context,
+    Peer::ID id,
     std::shared_ptr<peer_finder::Slot> const& slot,
     beast::Journal journal,
-    OverlayImpl& overlay)
+    OverlayImpl& overlay,
+    std::chrono::milliseconds readTimeout)
     : Child(overlay)
     , app_(app)
     , id_(id)
@@ -64,9 +65,10 @@ ConnectAttempt::ConnectAttempt(
     , usage_(usage)
     , strand_(boost::asio::make_strand(ioContext))
     , timer_(ioContext)
+    , readTimeout_(readTimeout)
     , streamPtr_(
-          std::make_unique<stream_type>(
-              socket_type(std::forward<boost::asio::io_context&>(ioContext)),
+          std::make_unique<StreamType>(
+              SocketType(std::forward<boost::asio::io_context&>(ioContext)),
               *context))
     , socket_(streamPtr_->next_layer().socket())
     , stream_(*streamPtr_)
@@ -89,6 +91,8 @@ ConnectAttempt::stop()
         boost::asio::post(strand_, [self = shared_from_this()] { self->stop(); });
         return;
     }
+    if (!streamPtr_)
+        return;
     if (socket_.is_open())
     {
         JLOG(journal_.debug()) << "Stop";
@@ -104,7 +108,7 @@ ConnectAttempt::run()
     stream_.next_layer().async_connect(
         remoteEndpoint_,
         boost::asio::bind_executor(
-            strand_, [self = shared_from_this()](error_code const& ec) { self->onConnect(ec); }));
+            strand_, [self = shared_from_this()](ErrorCode const& ec) { self->onConnect(ec); }));
 }
 
 //------------------------------------------------------------------------------
@@ -114,7 +118,8 @@ ConnectAttempt::close()
 {
     XRPL_ASSERT(
         strand_.running_in_this_thread(), "xrpl::ConnectAttempt::close : strand in this thread");
-    if (!socket_.is_open())
+    // Once processResponse() hands the stream to PeerImp, socket_ refers to the peer's socket.
+    if (!streamPtr_ || !socket_.is_open())
         return;
 
     try
@@ -138,18 +143,18 @@ ConnectAttempt::fail(std::string const& reason)
 }
 
 void
-ConnectAttempt::fail(std::string const& name, error_code ec)
+ConnectAttempt::fail(std::string const& name, ErrorCode ec)
 {
     JLOG(journal_.debug()) << name << ": " << ec.message();
     close();
 }
 
 void
-ConnectAttempt::setTimer()
+ConnectAttempt::setTimer(std::chrono::milliseconds timeout)
 {
     try
     {
-        timer_.expires_after(std::chrono::seconds(15));
+        timer_.expires_after(timeout);
     }
     catch (boost::system::system_error const& e)
     {
@@ -159,7 +164,7 @@ ConnectAttempt::setTimer()
 
     timer_.async_wait(
         boost::asio::bind_executor(
-            strand_, [self = shared_from_this()](error_code const& ec) { self->onTimer(ec); }));
+            strand_, [self = shared_from_this()](ErrorCode const& ec) { self->onTimer(ec); }));
 }
 
 void
@@ -176,9 +181,9 @@ ConnectAttempt::cancelTimer()
 }
 
 void
-ConnectAttempt::onTimer(error_code ec)
+ConnectAttempt::onTimer(ErrorCode ec)
 {
-    if (!socket_.is_open())
+    if (!streamPtr_ || !socket_.is_open())
         return;
 
     if (ec)
@@ -196,7 +201,7 @@ ConnectAttempt::onTimer(error_code ec)
 }
 
 void
-ConnectAttempt::onConnect(error_code ec)
+ConnectAttempt::onConnect(ErrorCode ec)
 {
     cancelTimer();
 
@@ -226,11 +231,11 @@ ConnectAttempt::onConnect(error_code ec)
     stream_.async_handshake(
         boost::asio::ssl::stream_base::client,
         boost::asio::bind_executor(
-            strand_, [self = shared_from_this()](error_code const& ec) { self->onHandshake(ec); }));
+            strand_, [self = shared_from_this()](ErrorCode const& ec) { self->onHandshake(ec); }));
 }
 
 void
-ConnectAttempt::onHandshake(error_code ec)
+ConnectAttempt::onHandshake(ErrorCode ec)
 {
     cancelTimer();
     if (!socket_.is_open())
@@ -287,11 +292,11 @@ ConnectAttempt::onHandshake(error_code ec)
         req_,
         boost::asio::bind_executor(
             strand_,
-            [self = shared_from_this()](error_code const& ec, std::size_t) { self->onWrite(ec); }));
+            [self = shared_from_this()](ErrorCode const& ec, std::size_t) { self->onWrite(ec); }));
 }
 
 void
-ConnectAttempt::onWrite(error_code ec)
+ConnectAttempt::onWrite(ErrorCode ec)
 {
     cancelTimer();
 
@@ -307,17 +312,18 @@ ConnectAttempt::onWrite(error_code ec)
         return;
     }
 
+    setTimer(readTimeout_);
     boost::beast::http::async_read(
         stream_,
         readBuf_,
         response_,
         boost::asio::bind_executor(
             strand_,
-            [self = shared_from_this()](error_code const& ec, std::size_t) { self->onRead(ec); }));
+            [self = shared_from_this()](ErrorCode const& ec, std::size_t) { self->onRead(ec); }));
 }
 
 void
-ConnectAttempt::onRead(error_code ec)
+ConnectAttempt::onRead(ErrorCode ec)
 {
     cancelTimer();
 
@@ -336,7 +342,7 @@ ConnectAttempt::onRead(error_code ec)
             stream_.async_shutdown(
                 boost::asio::bind_executor(
                     strand_,
-                    [self = shared_from_this()](error_code const& ec) { self->onShutdown(ec); }));
+                    [self = shared_from_this()](ErrorCode const& ec) { self->onShutdown(ec); }));
             return;
         }
 
@@ -348,7 +354,7 @@ ConnectAttempt::onRead(error_code ec)
 }
 
 void
-ConnectAttempt::onShutdown(error_code ec)
+ConnectAttempt::onShutdown(ErrorCode ec)
 {
     cancelTimer();
     if (!ec)
@@ -381,27 +387,24 @@ ConnectAttempt::processResponse()
             s.append(static_cast<char const*>(buffer.data()), boost::asio::buffer_size(buffer));
         }
         auto const success = r.parse(s, json);
-        if (success)
+        if (success && json.isObject() && json.isMember("peer-ips"))
         {
-            if (json.isObject() && json.isMember("peer-ips"))
+            json::Value const& ips = json["peer-ips"];
+            if (ips.isArray())
             {
-                json::Value const& ips = json["peer-ips"];
-                if (ips.isArray())
+                std::vector<boost::asio::ip::tcp::endpoint> eps;
+                eps.reserve(ips.size());
+                for (auto const& v : ips)
                 {
-                    std::vector<boost::asio::ip::tcp::endpoint> eps;
-                    eps.reserve(ips.size());
-                    for (auto const& v : ips)
+                    if (v.isString())
                     {
-                        if (v.isString())
-                        {
-                            error_code ec;
-                            auto const ep = parseEndpoint(v.asString(), ec);
-                            if (!ec)
-                                eps.push_back(ep);
-                        }
+                        ErrorCode ec;
+                        auto const ep = parseEndpoint(v.asString(), ec);
+                        if (!ec)
+                            eps.push_back(ep);
                     }
-                    overlay_.peerFinder().onRedirects(remoteEndpoint_, eps);
                 }
+                overlay_.peerFinder().onRedirects(remoteEndpoint_, eps);
             }
         }
     }

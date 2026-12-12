@@ -1,7 +1,8 @@
+# cspell:words multiconfig
 #[===================================================================[
    Linux packaging support: 'package' target.
 
-   The packaging script (package/build_pkg.sh) installs to FHS-standard
+   The packaging script (package/build_pkg.py) installs to FHS-standard
    paths (/usr/bin, /etc/xrpld, etc.) regardless of CMAKE_INSTALL_PREFIX,
    so no prefix guard is needed here.
 #]===================================================================]
@@ -25,19 +26,69 @@ if(NOT (RPMBUILD_EXECUTABLE OR DPKG_BUILDPACKAGE_EXECUTABLE))
     return()
 endif()
 
-set(package_env
-    SRC_DIR=${CMAKE_SOURCE_DIR}
-    BUILD_DIR=${CMAKE_BINARY_DIR}
-    PKG_RELEASE=${pkg_release}
-)
+if(NOT TARGET xrpld)
+    message(STATUS "xrpld=ON is required; 'package' target not available")
+    return()
+endif()
+
+if(NOT TARGET validator-keys)
+    message(
+        STATUS
+        "validator_keys=ON is required; 'package' target not available"
+    )
+    return()
+endif()
+
+if(DPKG_BUILDPACKAGE_EXECUTABLE)
+    set(pkg_type deb)
+else()
+    set(pkg_type rpm)
+endif()
+
+# A Release build with one sanitizer packages as the variant that names its
+# compiler and sanitizer, asserts or not. Unquoted below, so an empty value
+# adds no argument at all.
+set(pkg_variant_option "")
+set(pkg_sanitizer "")
+if(SANITIZERS STREQUAL "address")
+    set(pkg_sanitizer asan)
+elseif(SANITIZERS STREQUAL "undefinedbehavior")
+    set(pkg_sanitizer ubsan)
+elseif(SANITIZERS STREQUAL "thread")
+    set(pkg_sanitizer tsan)
+elseif(SANITIZERS)
+    message(
+        STATUS
+        "no package variant for sanitizers '${SANITIZERS}'; 'package' target not available"
+    )
+    return()
+elseif(assert)
+    set(pkg_variant_option --variant=assert)
+endif()
+
+if(pkg_sanitizer)
+    # A multi-config build learns its configuration only at build time, where
+    # build_pkg.py refuses a Debug variant.
+    if(NOT is_multiconfig AND NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+        message(
+            STATUS
+            "only a Release sanitizer build is packaged; 'package' target not available"
+        )
+        return()
+    endif()
+    set(pkg_variant_option
+        --variant=${compiler_name}-$<LOWER_CASE:$<CONFIG>>-${pkg_sanitizer}
+    )
+endif()
 
 add_custom_target(
     package
     COMMAND
-        ${CMAKE_COMMAND} -E env ${package_env}
-        ${CMAKE_SOURCE_DIR}/package/build_pkg.sh
+        ${CMAKE_SOURCE_DIR}/package/build_pkg.py --package-type=${pkg_type}
+        --build-dir=${CMAKE_BINARY_DIR} --pkg-release=${pkg_release}
+        ${pkg_variant_option} --channel=UNRELEASED
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    DEPENDS xrpld
-    COMMENT "Building Linux package (deb/rpm inferred from host tooling)"
+    DEPENDS xrpld validator-keys
+    COMMENT "Building Linux ${pkg_type} package"
     VERBATIM
 )

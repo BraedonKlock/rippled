@@ -6,7 +6,6 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
-#include <xrpl/beast/utility/instrumentation.h>
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
@@ -15,9 +14,16 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 namespace xrpl {
+
+/**
+ * Upper bound on the serialized size of an item. Every ledger entry and
+ * every transaction with its metadata stays far below it.
+ */
+inline constexpr std::size_t kMaxSHAMapItemBytes = megabytes<std::size_t>(16);
 
 // an item stored in a SHAMap
 class SHAMapItem : public CountedObject<SHAMapItem>
@@ -33,10 +39,10 @@ class SHAMapItem : public CountedObject<SHAMapItem>
 
     // This is the interface for creating new instances of this class.
     friend boost::intrusive_ptr<SHAMapItem>
-    makeShamapitem(uint256 const& tag, Slice data);
+    makeShamapitem(UInt256 const& tag, Slice data);
 
 private:
-    uint256 const tag_;
+    UInt256 const tag_;
 
     // We use std::uint32_t to minimize the size; there's no SHAMapItem whose
     // size exceeds 4GB and there won't ever be (famous last words?), so this
@@ -50,7 +56,7 @@ private:
     // the only way to properly create one is to first allocate enough memory
     // so we limit this constructor to codepaths that do this right and limit
     // arbitrary construction.
-    SHAMapItem(uint256 const& tag, Slice data)
+    SHAMapItem(UInt256 const& tag, Slice data)
         : tag_(tag), size_(static_cast<std::uint32_t>(data.size()))
     {
         std::memcpy(
@@ -70,7 +76,7 @@ public:
     SHAMapItem&
     operator=(SHAMapItem&&) = delete;
 
-    uint256 const&
+    UInt256 const&
     key() const
     {
         return tag_;
@@ -144,11 +150,21 @@ intrusive_ptr_release(SHAMapItem const* x)
     }
 }
 
+/**
+ * Build an item from a key and its serialized data.
+ *
+ * The data can come off the wire, so the size bound is checked at run time.
+ *
+ * @param tag The item's key.
+ * @param data The item's serialized data, at most kMaxSHAMapItemBytes.
+ * @return The item, with a reference count of one.
+ * @throws std::length_error If the data is above kMaxSHAMapItemBytes.
+ */
 inline boost::intrusive_ptr<SHAMapItem>
-makeShamapitem(uint256 const& tag, Slice data)
+makeShamapitem(UInt256 const& tag, Slice data)
 {
-    XRPL_ASSERT(
-        data.size() <= megabytes<std::size_t>(16), "xrpl::makeShamapitem : maximum input size");
+    if (data.size() > kMaxSHAMapItemBytes)
+        Throw<std::length_error>("makeShamapitem: item above kMaxSHAMapItemBytes");
 
     // NOLINTNEXTLINE(misc-const-correctness)
     std::uint8_t* raw = detail::gSlabber.allocate(data.size());

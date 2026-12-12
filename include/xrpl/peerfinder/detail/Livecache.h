@@ -51,7 +51,7 @@ protected:
         Endpoint endpoint;
     };
 
-    using list_type =
+    using ListType =
         boost::intrusive::make_list<Element, boost::intrusive::constant_time_size<false>>::type;
 
 public:
@@ -67,8 +67,8 @@ public:
         // Iterator transformation to extract the endpoint from Element
         struct Transform
         {
-            using first_argument = Element;
-            using result_type = Endpoint;
+            using FirstArgument = Element;
+            using ResultType = Endpoint;
 
             explicit Transform() = default;
 
@@ -80,66 +80,66 @@ public:
         };
 
     public:
-        using iterator = boost::transform_iterator<Transform, list_type::const_iterator>;
+        using Iterator = boost::transform_iterator<Transform, ListType::const_iterator>;
 
-        using const_iterator = iterator;
+        using ConstIterator = Iterator;
 
-        using reverse_iterator =
-            boost::transform_iterator<Transform, list_type::const_reverse_iterator>;
+        using ReverseIterator =
+            boost::transform_iterator<Transform, ListType::const_reverse_iterator>;
 
-        using const_reverse_iterator = reverse_iterator;
+        using ConstReverseIterator = ReverseIterator;
 
-        [[nodiscard]] iterator
+        [[nodiscard]] Iterator
         begin() const
         {
-            return iterator(list_.get().cbegin(), Transform());
+            return Iterator(list_.get().cbegin(), Transform());
         }
 
-        [[nodiscard]] iterator
+        [[nodiscard]] Iterator
         cbegin() const
         {
-            return iterator(list_.get().cbegin(), Transform());
+            return Iterator(list_.get().cbegin(), Transform());
         }
 
-        [[nodiscard]] iterator
+        [[nodiscard]] Iterator
         end() const
         {
-            return iterator(list_.get().cend(), Transform());
+            return Iterator(list_.get().cend(), Transform());
         }
 
-        [[nodiscard]] iterator
+        [[nodiscard]] Iterator
         cend() const
         {
-            return iterator(list_.get().cend(), Transform());
+            return Iterator(list_.get().cend(), Transform());
         }
 
-        [[nodiscard]] reverse_iterator
+        [[nodiscard]] ReverseIterator
         rbegin() const
         {
-            return reverse_iterator(list_.get().crbegin(), Transform());
+            return ReverseIterator(list_.get().crbegin(), Transform());
         }
 
-        [[nodiscard]] reverse_iterator
+        [[nodiscard]] ReverseIterator
         crbegin() const
         {
-            return reverse_iterator(list_.get().crbegin(), Transform());
+            return ReverseIterator(list_.get().crbegin(), Transform());
         }
 
-        [[nodiscard]] reverse_iterator
+        [[nodiscard]] ReverseIterator
         rend() const
         {
-            return reverse_iterator(list_.get().crend(), Transform());
+            return ReverseIterator(list_.get().crend(), Transform());
         }
 
-        [[nodiscard]] reverse_iterator
+        [[nodiscard]] ReverseIterator
         crend() const
         {
-            return reverse_iterator(list_.get().crend(), Transform());
+            return ReverseIterator(list_.get().crend(), Transform());
         }
 
         // move the element to the end of the container
         void
-        moveBack(const_iterator pos)
+        moveBack(ConstIterator pos)
         {
             auto& e(const_cast<Element&>(*pos.base()));
             list_.get().erase(list_.get().iterator_to(e));
@@ -147,20 +147,20 @@ public:
         }
 
     private:
-        explicit Hop(beast::MaybeConst<IsConst, list_type>::type& list) : list_(list)
+        explicit Hop(beast::MaybeConst<IsConst, ListType>::Type& list) : list_(list)
         {
         }
 
         friend class LivecacheBase;
 
-        std::reference_wrapper<typename beast::MaybeConst<IsConst, list_type>::type> list_;
+        std::reference_wrapper<typename beast::MaybeConst<IsConst, ListType>::Type> list_;
     };
 
 protected:
     // Work-around to call Hop's private constructor from Livecache
     template <bool IsConst>
     static Hop<IsConst>
-    makeHop(beast::MaybeConst<IsConst, list_type>::type& list)
+    makeHop(beast::MaybeConst<IsConst, ListType>::Type& list)
     {
         return Hop<IsConst>(list);
     }
@@ -187,7 +187,7 @@ template <class Allocator = std::allocator<char>>
 class Livecache : protected detail::LivecacheBase
 {
 private:
-    using cache_type = beast::aged_map<
+    using CacheType = beast::AgedMap<
         beast::ip::Endpoint,
         Element,
         std::chrono::steady_clock,
@@ -195,20 +195,20 @@ private:
         Allocator>;
 
     beast::Journal journal_;
-    cache_type cache_;
+    CacheType cache_;
 
 public:
-    using allocator_type = Allocator;
+    using AllocatorType = Allocator;
 
     /**
      * Create the cache.
      */
-    Livecache(clock_type& clock, beast::Journal journal, Allocator alloc = Allocator());
+    Livecache(ClockType& clock, beast::Journal journal, Allocator alloc = Allocator());
 
     //
     // Iteration by hops
     //
-    // The range [begin, end) provides a sequence of list_type
+    // The range [begin, end) provides a sequence of ListType
     // where each list contains endpoints at a given hops.
     //
 
@@ -221,105 +221,104 @@ public:
         // are used for automatic connection attempts.
         //
         using Histogram = std::array<int, 1 + tuning::kMaxHops + 1>;
-        using lists_type = std::array<list_type, 1 + tuning::kMaxHops + 1>;
+        using ListsType = std::array<ListType, 1 + tuning::kMaxHops + 1>;
 
         template <bool IsConst>
         struct Transform
         {
-            using first_argument = lists_type::value_type;
-            using result_type = Hop<IsConst>;
+            using FirstArgument = ListsType::value_type;
+            using ResultType = Hop<IsConst>;
 
             explicit Transform() = default;
 
             Hop<IsConst>
-            operator()(beast::MaybeConst<IsConst, lists_type::value_type>::type& list) const
+            operator()(beast::MaybeConst<IsConst, ListsType::value_type>::Type& list) const
             {
                 return makeHop<IsConst>(list);
             }
         };
 
     public:
-        using iterator = boost::transform_iterator<Transform<false>, lists_type::iterator>;
+        using Iterator = boost::transform_iterator<Transform<false>, ListsType::iterator>;
 
-        using const_iterator =
-            boost::transform_iterator<Transform<true>, lists_type::const_iterator>;
+        using ConstIterator = boost::transform_iterator<Transform<true>, ListsType::const_iterator>;
 
-        using reverse_iterator =
-            boost::transform_iterator<Transform<false>, lists_type::reverse_iterator>;
+        using ReverseIterator =
+            boost::transform_iterator<Transform<false>, ListsType::reverse_iterator>;
 
-        using const_reverse_iterator =
-            boost::transform_iterator<Transform<true>, lists_type::const_reverse_iterator>;
+        using ConstReverseIterator =
+            boost::transform_iterator<Transform<true>, ListsType::const_reverse_iterator>;
 
-        iterator
+        Iterator
         begin()
         {
-            return iterator(lists_.begin(), Transform<false>());
+            return Iterator(lists_.begin(), Transform<false>());
         }
 
-        [[nodiscard]] const_iterator
+        [[nodiscard]] ConstIterator
         begin() const
         {
-            return const_iterator(lists_.cbegin(), Transform<true>());
+            return ConstIterator(lists_.cbegin(), Transform<true>());
         }
 
-        [[nodiscard]] const_iterator
+        [[nodiscard]] ConstIterator
         cbegin() const
         {
-            return const_iterator(lists_.cbegin(), Transform<true>());
+            return ConstIterator(lists_.cbegin(), Transform<true>());
         }
 
-        iterator
+        Iterator
         end()
         {
-            return iterator(lists_.end(), Transform<false>());
+            return Iterator(lists_.end(), Transform<false>());
         }
 
-        [[nodiscard]] const_iterator
+        [[nodiscard]] ConstIterator
         end() const
         {
-            return const_iterator(lists_.cend(), Transform<true>());
+            return ConstIterator(lists_.cend(), Transform<true>());
         }
 
-        [[nodiscard]] const_iterator
+        [[nodiscard]] ConstIterator
         cend() const
         {
-            return const_iterator(lists_.cend(), Transform<true>());
+            return ConstIterator(lists_.cend(), Transform<true>());
         }
 
-        reverse_iterator
+        ReverseIterator
         rbegin()
         {
-            return reverse_iterator(lists_.rbegin(), Transform<false>());
+            return ReverseIterator(lists_.rbegin(), Transform<false>());
         }
 
-        [[nodiscard]] const_reverse_iterator
+        [[nodiscard]] ConstReverseIterator
         rbegin() const
         {
-            return const_reverse_iterator(lists_.crbegin(), Transform<true>());
+            return ConstReverseIterator(lists_.crbegin(), Transform<true>());
         }
 
-        [[nodiscard]] const_reverse_iterator
+        [[nodiscard]] ConstReverseIterator
         crbegin() const
         {
-            return const_reverse_iterator(lists_.crbegin(), Transform<true>());
+            return ConstReverseIterator(lists_.crbegin(), Transform<true>());
         }
 
-        reverse_iterator
+        ReverseIterator
         rend()
         {
-            return reverse_iterator(lists_.rend(), Transform<false>());
+            return ReverseIterator(lists_.rend(), Transform<false>());
         }
 
-        [[nodiscard]] const_reverse_iterator
+        [[nodiscard]] ConstReverseIterator
         rend() const
         {
-            return const_reverse_iterator(lists_.crend(), Transform<true>());
+            return ConstReverseIterator(lists_.crend(), Transform<true>());
         }
 
-        [[nodiscard]] const_reverse_iterator
+        [[nodiscard]] ConstReverseIterator
         crend() const
         {
-            return const_reverse_iterator(lists_.crend(), Transform<true>());
+            return ConstReverseIterator(lists_.crend(), Transform<true>());
         }
 
         /**
@@ -345,7 +344,7 @@ public:
         remove(Element& e);
 
         friend class Livecache;
-        lists_type lists_;
+        ListsType lists_;
         Histogram hist_{};
     } hops;
 
@@ -361,7 +360,7 @@ public:
     /**
      * Returns the number of entries in the cache.
      */
-    cache_type::size_type
+    CacheType::SizeType
     size() const
     {
         return cache_.size();
@@ -389,7 +388,7 @@ public:
 //------------------------------------------------------------------------------
 
 template <class Allocator>
-Livecache<Allocator>::Livecache(clock_type& clock, beast::Journal journal, Allocator alloc)
+Livecache<Allocator>::Livecache(ClockType& clock, beast::Journal journal, Allocator alloc)
     : journal_(journal), cache_(clock, alloc), hops(alloc)
 {
 }
@@ -399,7 +398,7 @@ void
 Livecache<Allocator>::expire()
 {
     std::size_t n(0);
-    typename cache_type::time_point const expired(
+    typename CacheType::TimePoint const expired(
         cache_.clock().now() - tuning::kLiveCacheSecondsToLive);
     for (auto iter(cache_.chronological.begin());
          iter != cache_.chronological.end() && iter.when() <= expired;)
@@ -429,7 +428,7 @@ Livecache<Allocator>::insert(Endpoint const& ep)
     XRPL_ASSERT(
         ep.hops <= (tuning::kMaxHops + 1),
         "xrpl::peer_finder::Livecache::insert : maximum input hops");
-    auto result = cache_.emplace(ep.address, ep);
+    auto const result = cache_.emplace(ep.address, ep);
     Element& e(result.first->second);
     if (result.second)
     {
@@ -467,7 +466,7 @@ template <class Allocator>
 void
 Livecache<Allocator>::onWrite(beast::PropertyStream::Map& map)
 {
-    typename cache_type::time_point const expired(
+    typename CacheType::TimePoint const expired(
         cache_.clock().now() - tuning::kLiveCacheSecondsToLive);
     map["size"] = size();
     map["hist"] = hops.histogram();
@@ -497,7 +496,7 @@ Livecache<Allocator>::HopsT::shuffle()
         std::ranges::copy(list, std::back_inserter(v));
         std::shuffle(v.begin(), v.end(), defaultPrng());
         list.clear();
-        for (auto& e : v)
+        for (auto const& e : v)
             list.push_back(e);
     }
 }

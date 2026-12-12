@@ -7,6 +7,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -19,11 +20,13 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -34,6 +37,11 @@ enum class SkipEntry : bool { No = false, Yes };
 // Observers
 //
 //------------------------------------------------------------------------------
+
+/**
+ * Whether an expiration check should be inclusive or exclusive.
+ */
+enum class ExpiryComparison { Inclusive, Exclusive };
 
 /**
  * Determines whether the given expiration time has passed.
@@ -54,11 +62,16 @@ enum class SkipEntry : bool { No = false, Yes };
  *
  * @param view The ledger whose parent time is used as the clock.
  * @param exp The optional expiration time we want to check.
+ * @param comparison Whether the boundary is inclusive (`now >= exp`, the
+ *                   default) or exclusive (`now > exp`).
  *
  * @return `true` if `exp` is in the past; `false` otherwise.
  */
 [[nodiscard]] bool
-hasExpired(ReadView const& view, std::optional<std::uint32_t> const& exp);
+hasExpired(
+    ReadView const& view,
+    std::optional<std::uint32_t> const& exp,
+    ExpiryComparison comparison = ExpiryComparison::Inclusive);
 
 // Note, depth parameter is used to limit the recursion depth
 [[nodiscard]] bool
@@ -69,19 +82,76 @@ isVaultPseudoAccountFrozen(
     std::uint8_t depth);
 
 [[nodiscard]] bool
+isVaultPseudoAccountFrozen(
+    ReadView const& view,
+    AccountID const& account,
+    SLE const& issuanceSle,
+    std::uint8_t depth);
+
+[[nodiscard]] bool
 isLPTokenFrozen(
     ReadView const& view,
     AccountID const& account,
     Asset const& asset,
     Asset const& asset2);
 
+/**
+ * Check whether an AMM LPToken may be transferred between @p from and @p to.
+ *
+ * @p lpTokenIssuer is the issuer of the LPToken being moved. If it is not an
+ * AMM account the token is not an LPToken and the transfer is unconditionally
+ * permitted. Otherwise, for each MPT pool asset of that AMM, canTransfer() must
+ * permit the transfer (which exempts the MPT issuer). Non-MPT pool assets are
+ * always transferable by this check, so it is implicitly gated by
+ * featureMPTokensV2 (MPTs can only be AMM pool assets once V2 is enabled).
+ *
+ * @return tesSUCCESS if permitted, otherwise the canTransfer() failure code
+ * (e.g. tecNO_AUTH) of the first MPT pool asset that disallows it.
+ */
+[[nodiscard]] TER
+canTransferLPToken(
+    ReadView const& view,
+    AccountID const& from,
+    AccountID const& to,
+    AccountID const& lpTokenIssuer);
+
+/**
+ * Return the pool assets of the AMM whose LPToken is @p issue, so that callers
+ * checking many accounts against one LPToken read the AMM only once.
+ * @return The pool assets, std::nullopt if @p issue is not an AMM's LPToken, or
+ * tecINTERNAL if the issuer's AMM object is missing.
+ */
+[[nodiscard]] std::expected<std::optional<std::pair<Asset, Asset>>, TER>
+getLPTokenPoolAssets(ReadView const& view, Issue const& issue);
+
+/**
+ * Check whether @p account may hold @p issue when it is an AMM's LPToken: it
+ * must pass requireAuth for both pool assets, as AMMDeposit demands. Any other
+ * issue passes, including a pool-asset line of the AMM account; a missing IOU
+ * pool-asset issuer fails closed with tecNO_ISSUER.
+ * @return tesSUCCESS, tecNO_ISSUER, or the first failing requireAuth code.
+ */
+[[nodiscard]] TER
+checkLPTokenAuthorization(ReadView const& view, AccountID const& account, Issue const& issue);
+
+/**
+ * Check whether @p account passes requireAuth for both @p poolAssets of an
+ * AMM, failing closed with tecNO_ISSUER on a missing IOU pool-asset issuer.
+ * @return tesSUCCESS, tecNO_ISSUER, or the first failing requireAuth code.
+ */
+[[nodiscard]] TER
+checkLPTokenAuthorization(
+    ReadView const& view,
+    AccountID const& account,
+    std::pair<Asset, Asset> const& poolAssets);
+
 // Return the list of enabled amendments
-[[nodiscard]] std::set<uint256>
+[[nodiscard]] std::set<UInt256>
 getEnabledAmendments(ReadView const& view);
 
 // Return a map of amendments that have achieved majority
-using majorityAmendments_t = std::map<uint256, NetClock::time_point>;
-[[nodiscard]] majorityAmendments_t
+using MajorityAmendmentsT = std::map<UInt256, NetClock::TimePoint>;
+[[nodiscard]] MajorityAmendmentsT
 getMajorityAmendments(ReadView const& view);
 
 /**
@@ -94,7 +164,7 @@ getMajorityAmendments(ReadView const& view);
  * @return The hash of the ledger with the
  *         given sequence number or std::nullopt.
  */
-[[nodiscard]] std::optional<uint256>
+[[nodiscard]] std::optional<UInt256>
 hashOfSeq(ReadView const& ledger, LedgerIndex seq, beast::Journal journal);
 
 /**
@@ -126,15 +196,15 @@ getCandidateLedger(LedgerIndex requested)
 areCompatible(
     ReadView const& validLedger,
     ReadView const& testLedger,
-    beast::Journal::Stream& s,
+    beast::Journal::Stream const& s,
     char const* reason);
 
 [[nodiscard]] bool
 areCompatible(
-    uint256 const& validHash,
+    UInt256 const& validHash,
     LedgerIndex validIndex,
     ReadView const& testLedger,
-    beast::Journal::Stream& s,
+    beast::Journal::Stream const& s,
     char const* reason);
 
 //------------------------------------------------------------------------------
@@ -147,7 +217,7 @@ areCompatible(
 dirLink(
     ApplyView& view,
     AccountID const& owner,
-    SLE::pointer& object,
+    SLE::Pointer const& object,
     SF_UINT64 const& node = sfOwnerNode);
 
 /**
@@ -161,7 +231,10 @@ dirLink(
  *      if withdrawing to self.
  *    - If withdrawing to self, succeed.
  *    - If not, checks if the receiver requires deposit authorization, and if
- *      the sender has it.
+ *      the sender has it (account-based or credential-based).
+ *    - Expects any credentials passed in to already exist in the ledger, and
+ *      returns an internal error otherwise. Validate them beforehand with
+ *      credentials::valid().
  *    - Checks that the receiver will not exceed the limit (IOU trustline limit
  *      or MPT MaximumAmount).
  */
@@ -170,9 +243,10 @@ canWithdraw(
     ReadView const& view,
     AccountID const& from,
     AccountID const& to,
-    SLE::const_ref toSle,
+    SLE::ConstRef toSle,
     STAmount const& amount,
-    bool hasDestinationTag);
+    bool hasDestinationTag,
+    std::optional<std::vector<UInt256>> const& credentialIDs = std::nullopt);
 
 /**
  * Checks that can withdraw funds from an object to itself or a destination.
@@ -185,7 +259,10 @@ canWithdraw(
  *      if withdrawing to self.
  *    - If withdrawing to self, succeed.
  *    - If not, checks if the receiver requires deposit authorization, and if
- *      the sender has it.
+ *      the sender has it (account-based or credential-based).
+ *    - Expects any credentials passed in to already exist in the ledger, and
+ *      returns an internal error otherwise. Validate them beforehand with
+ *      credentials::valid().
  *    - Checks that the receiver will not exceed the limit (IOU trustline limit
  *      or MPT MaximumAmount).
  */
@@ -195,26 +272,38 @@ canWithdraw(
     AccountID const& from,
     AccountID const& to,
     STAmount const& amount,
-    bool hasDestinationTag);
+    bool hasDestinationTag,
+    std::optional<std::vector<UInt256>> const& credentialIDs = std::nullopt);
 
 /**
  * Checks that can withdraw funds from an object to itself or a destination.
  *
  * The receiver may be either the submitting account (sfAccount) or a different
- * destination account (sfDestination).
+ * destination account (sfDestination). Credentials, if any, are taken from the
+ * transaction's sfCredentialIDs field.
  *
  *    - Checks that the receiver account exists.
  *    - If the receiver requires a destination tag, check that one exists, even
  *      if withdrawing to self.
  *    - If withdrawing to self, succeed.
  *    - If not, checks if the receiver requires deposit authorization, and if
- *      the sender has it.
+ *      the sender has it (account-based or credential-based).
+ *    - Expects any credentials in sfCredentialIDs to already exist in the
+ *      ledger, and returns an internal error otherwise. Validate them
+ *      beforehand with credentials::valid().
  *    - Checks that the receiver will not exceed the limit (IOU trustline limit
  *      or MPT MaximumAmount).
  */
 [[nodiscard]] TER
 canWithdraw(ReadView const& view, STTx const& tx);
 
+/**
+ * Pays out a withdrawal from a vault or loan broker pseudo-account.
+ *
+ * `sourceAmount` leaves `sourceAcct` and `destinationAmount` reaches `dstAcct`.
+ * The two differ only when the withdrawal carries a transfer fee; the
+ * difference is the fee and is settled through the issuer.
+ */
 [[nodiscard]] TER
 doWithdraw(
     ApplyViewContext ctx,
@@ -222,7 +311,8 @@ doWithdraw(
     AccountID const& dstAcct,
     AccountID const& sourceAcct,
     XRPAmount priorBalance,
-    STAmount const& amount,
+    STAmount const& destinationAmount,
+    STAmount const& sourceAmount,
     beast::Journal j);
 
 /**
@@ -231,7 +321,7 @@ doWithdraw(
  * is always tesSUCCESS if the entry should be skipped.
  */
 using EntryDeleter =
-    std::function<std::pair<TER, SkipEntry>(LedgerEntryType, uint256 const&, SLE::pointer&)>;
+    std::function<std::pair<TER, SkipEntry>(LedgerEntryType, UInt256 const&, SLE::Pointer&)>;
 /**
  * Cleanup owner directory entries on account delete.
  * Used for a regular and AMM accounts deletion. The caller
@@ -256,6 +346,6 @@ cleanupOnAccountDelete(
  * @return true if \a now refers to a time strictly after \a mark, else false.
  */
 bool
-after(NetClock::time_point now, std::uint32_t mark);
+after(NetClock::TimePoint now, std::uint32_t mark);
 
 }  // namespace xrpl

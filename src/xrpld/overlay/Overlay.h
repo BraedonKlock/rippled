@@ -19,7 +19,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -31,14 +30,16 @@ class context;
 
 namespace xrpl {
 
+class STTx;
+
 /**
  * Manages the set of connected peers.
  */
 class Overlay : public beast::PropertyStream::Source
 {
 protected:
-    using socket_type = boost::beast::tcp_stream;
-    using stream_type = boost::beast::ssl_stream<socket_type>;
+    using SocketType = boost::beast::tcp_stream;
+    using StreamType = boost::beast::ssl_stream<SocketType>;
 
     // VFALCO NOTE The requirement of this constructor is an
     //             unfortunate problem with the API for
@@ -82,8 +83,8 @@ public:
      */
     virtual Handoff
     onHandoff(
-        std::unique_ptr<stream_type>&& bundle,
-        http_request_type&& request,
+        std::unique_ptr<StreamType>&& bundle,
+        HttpRequestType&& request,
         boost::asio::ip::tcp::endpoint remoteAddress) = 0;
 
     /**
@@ -133,7 +134,7 @@ public:
      * Returns the peer with the matching short id, or null.
      */
     [[nodiscard]] virtual std::shared_ptr<Peer>
-    findPeerByShortID(Peer::id_t const& id) const = 0;
+    findPeerByShortID(Peer::ID const& id) const = 0;
 
     /**
      * Returns the peer with the matching public key, or null.
@@ -160,32 +161,52 @@ public:
      * @param validator The pubkey of the validator that issued this proposal
      * @return the set of peers which have already sent us this proposal
      */
-    virtual std::set<Peer::id_t>
-    relay(protocol::TMProposeSet const& m, uint256 const& uid, PublicKey const& validator) = 0;
+    virtual std::set<Peer::ID>
+    relay(protocol::TMProposeSet const& m, UInt256 const& uid, PublicKey const& validator) = 0;
 
     /**
      * Relay a validation.
-     * @param m the serialized validation
+     * @param message the serialized validation
      * @param uid the id used to identify this validation
      * @param validator The pubkey of the validator that issued this validation
+     * @param isTrusted Whether this node trusts the validator. The relayed
+     *     copies are counted as untrusted validation traffic when it does not.
      * @return the set of peers which have already sent us this validation
      */
-    virtual std::set<Peer::id_t>
-    relay(protocol::TMValidation const& m, uint256 const& uid, PublicKey const& validator) = 0;
+    virtual std::set<Peer::ID>
+    relay(
+        protocol::TMValidation const& message,
+        UInt256 const& uid,
+        PublicKey const& validator,
+        bool isTrusted) = 0;
 
     /**
      * Relay a transaction. If the tx reduce-relay feature is enabled then
      * randomly select peers to relay to and queue transaction's hash
      * for the rest of the peers.
+     *
+     * Nothing is sent, and no hash is queued, if the transaction is a
+     * pseudo-transaction.
      * @param hash transaction's hash
-     * @param m transaction's protocol message to relay
+     * @param tx transaction's protocol message to relay
      * @param toSkip peers which have already seen this transaction
      */
     virtual void
     relay(
-        uint256 const& hash,
-        std::optional<std::reference_wrapper<protocol::TMTransaction>> m,
-        std::set<Peer::id_t> const& toSkip) = 0;
+        UInt256 const& hash,
+        protocol::TMTransaction const& tx,
+        std::set<Peer::ID> const& toSkip) = 0;
+
+    /**
+     * Relay a transaction that the caller has already parsed, so that it is
+     * not parsed again. Otherwise the same as the overload above, with the
+     * hash taken from `tx`.
+     * @param tx the parsed form of `m`
+     * @param m transaction's protocol message to relay
+     * @param toSkip peers which have already seen this transaction
+     */
+    virtual void
+    relay(STTx const& tx, protocol::TMTransaction const& m, std::set<Peer::ID> const& toSkip) = 0;
 
     /**
      * Visit every active peer.

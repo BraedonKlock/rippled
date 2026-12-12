@@ -17,7 +17,7 @@
 namespace xrpl {
 
 template <typename Key>
-static std::size_t
+std::size_t
 extract(Key const& key)
 {
     return key;
@@ -41,41 +41,41 @@ class PartitionedUnorderedMap
     std::size_t partitions_;
 
 public:
-    using key_type = Key;
-    using mapped_type = Value;
-    using value_type = std::pair<Key const, mapped_type>;
-    using size_type = std::size_t;
-    using difference_type = std::size_t;
-    using hasher = Hash;
-    using key_equal = Pred;
-    using allocator_type = Alloc;
-    using reference = value_type&;
-    using const_reference = value_type const&;
-    using pointer = value_type*;
-    using const_pointer = value_type const*;
-    using map_type = std::unordered_map<key_type, mapped_type, hasher, key_equal, allocator_type>;
-    using partition_map_type = std::vector<map_type>;
+    using KeyType = Key;
+    using MappedType = Value;
+    using ValueType = std::pair<Key const, MappedType>;
+    using SizeType = std::size_t;
+    using DifferenceType = std::size_t;
+    using Hasher = Hash;
+    using KeyEqual = Pred;
+    using AllocatorType = Alloc;
+    using Reference = ValueType&;
+    using ConstReference = ValueType const&;
+    using Pointer = ValueType*;
+    using ConstPointer = ValueType const*;
+    using MapType = std::unordered_map<KeyType, MappedType, Hasher, KeyEqual, AllocatorType>;
+    using PartitionMapType = std::vector<MapType>;
 
     struct Iterator
     {
-        using iterator_category = std::forward_iterator_tag;
-        partition_map_type* map{nullptr};
-        partition_map_type::iterator ait{};
-        map_type::iterator mit;
+        using IteratorCategory = std::forward_iterator_tag;
+        PartitionMapType* map{nullptr};
+        PartitionMapType::iterator ait{};
+        MapType::iterator mit;
 
         Iterator() = default;
 
-        Iterator(partition_map_type* m) : map(m)
+        Iterator(PartitionMapType* m) : map(m)
         {
         }
 
-        reference
+        Reference
         operator*() const
         {
             return *mit;
         }
 
-        pointer
+        Pointer
         operator->() const
         {
             return &(*mit);
@@ -94,7 +94,6 @@ public:
             }
         }
 
-        // ++it
         Iterator&
         operator++()
         {
@@ -102,7 +101,6 @@ public:
             return *this;
         }
 
-        // it++
         Iterator
         operator++(int)
         {
@@ -116,25 +114,19 @@ public:
         {
             return lhs.map == rhs.map && lhs.ait == rhs.ait && lhs.mit == rhs.mit;
         }
-
-        friend bool
-        operator!=(Iterator const& lhs, Iterator const& rhs)
-        {
-            return !(lhs == rhs);
-        }
     };
 
     struct ConstIterator
     {
-        using iterator_category = std::forward_iterator_tag;
+        using IteratorCategory = std::forward_iterator_tag;
 
-        partition_map_type* map{nullptr};
-        partition_map_type::iterator ait{};
-        map_type::iterator mit;
+        PartitionMapType* map{nullptr};
+        PartitionMapType::iterator ait{};
+        MapType::iterator mit;
 
         ConstIterator() = default;
 
-        ConstIterator(partition_map_type* m) : map(m)
+        ConstIterator(PartitionMapType* m) : map(m)
         {
         }
 
@@ -142,13 +134,13 @@ public:
         {
         }
 
-        const_reference
+        ConstReference
         operator*() const
         {
             return *mit;
         }
 
-        const_pointer
+        ConstPointer
         operator->() const
         {
             return &(*mit);
@@ -167,7 +159,6 @@ public:
             }
         }
 
-        // ++it
         ConstIterator&
         operator++()
         {
@@ -175,7 +166,6 @@ public:
             return *this;
         }
 
-        // it++
         ConstIterator
         operator++(int)
         {
@@ -188,12 +178,6 @@ public:
         operator==(ConstIterator const& lhs, ConstIterator const& rhs)
         {
             return lhs.map == rhs.map && lhs.ait == rhs.ait && lhs.mit == rhs.mit;
-        }
-
-        friend bool
-        operator!=(ConstIterator const& lhs, ConstIterator const& rhs)
-        {
-            return !(lhs == rhs);
         }
     };
 
@@ -246,7 +230,7 @@ public:
         return partitions_;
     }
 
-    partition_map_type&
+    PartitionMapType&
     map()
     {
         return map_;
@@ -299,7 +283,7 @@ public:
 private:
     template <class T>
     void
-    find(key_type const& key, T& it) const
+    find(KeyType const& key, T& it) const
     {
         it.ait = it.map->begin() + partitioner(key);
         it.mit = it.ait->find(key);
@@ -309,7 +293,7 @@ private:
 
 public:
     Iterator
-    find(key_type const& key)
+    find(KeyType const& key)
     {
         Iterator it(&map_);
         find(key, it);
@@ -317,7 +301,7 @@ public:
     }
 
     ConstIterator
-    find(key_type const& key) const
+    find(KeyType const& key) const
     {
         ConstIterator it(&map_);
         find(key, it);
@@ -377,7 +361,7 @@ public:
     size() const
     {
         std::size_t ret = 0;
-        for (auto& p : map_)
+        for (auto const& p : map_)
             ret += p.size();
         return ret;
     }
@@ -389,7 +373,7 @@ public:
     }
 
 private:
-    mutable partition_map_type map_{};
+    mutable PartitionMapType map_{};
 };
 
 }  // namespace xrpl

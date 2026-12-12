@@ -13,6 +13,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Fees.h>
 
 #include <cstdint>
 #include <optional>
@@ -23,7 +24,6 @@ namespace xrpl {
 // {
 //   public_key: <public_key>
 //   channel_id: 256-bit channel id
-//   drops: 64-bit uint (as string)
 //   signature: signature to verify
 // }
 json::Value
@@ -35,6 +35,8 @@ doChannelVerify(rpc::JsonContext& context)
         if (!params.isMember(p))
             return rpc::missingFieldError(p);
     }
+
+    context.loadType = resource::kFeeHeavyBurdenRpc;
 
     std::optional<PublicKey> pk;
     {
@@ -53,7 +55,12 @@ doChannelVerify(rpc::JsonContext& context)
         }
     }
 
-    uint256 channelId;
+    if (isWeakEd25519Key(pk->slice()))
+        return rpcError(RpcPublicMalformed);
+
+    if (!params[jss::channel_id].isString())
+        return rpcError(RpcInvalidParams);
+    UInt256 channelId;
     if (!channelId.parseHex(params[jss::channel_id].asString()))
         return rpcError(RpcChannelMalformed);
 
@@ -64,6 +71,9 @@ doChannelVerify(rpc::JsonContext& context)
         return rpcError(RpcChannelAmtMalformed);
 
     std::uint64_t const drops = *optDrops;
+
+    if (!params[jss::signature].isString())
+        return rpcError(RpcInvalidParams);
 
     auto sig = strUnHex(params[jss::signature].asString());
     if (!sig || sig->empty())

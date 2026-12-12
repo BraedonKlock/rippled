@@ -29,7 +29,7 @@ private:
     std::uint8_t buf_[kSize]{};
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
     SecretKey() = delete;
     SecretKey(SecretKey const&) = default;
@@ -67,25 +67,25 @@ public:
     [[nodiscard]] std::string
     toString() const;
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return buf_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return buf_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return buf_ + sizeof(buf_);
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return buf_ + sizeof(buf_);
@@ -157,10 +157,10 @@ randomKeyPair(KeyType type);
  */
 /** @{ */
 Buffer
-signDigest(PublicKey const& pk, SecretKey const& sk, uint256 const& digest);
+signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest);
 
 inline Buffer
-signDigest(KeyType type, SecretKey const& sk, uint256 const& digest)
+signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
 {
     return signDigest(derivePublicKey(type, sk), sk, digest);
 }

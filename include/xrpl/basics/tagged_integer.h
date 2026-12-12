@@ -39,8 +39,8 @@ private:
     Int value_;
 
 public:
-    using value_type = Int;
-    using tag_type = Tag;
+    using ValueType = Int;
+    using TagType = Tag;
 
     TaggedInteger() = default;
 

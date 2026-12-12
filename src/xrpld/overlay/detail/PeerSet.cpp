@@ -6,6 +6,7 @@
 #include <xrpld/overlay/Peer.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 
 #include <google/protobuf/message.h>
@@ -31,6 +32,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override;
 
     /**
@@ -42,7 +44,7 @@ public:
         protocol::MessageType type,
         std::shared_ptr<Peer> const& peer) override;
 
-    [[nodiscard]] std::set<Peer::id_t> const&
+    [[nodiscard]] std::set<Peer::ID> const&
     getPeerIds() const override;
 
 private:
@@ -54,7 +56,7 @@ private:
     /**
      * The identifiers of the peers we are tracking.
      */
-    std::set<Peer::id_t> peers_;
+    std::set<Peer::ID> peers_;
 };
 
 PeerSetImpl::PeerSetImpl(Application& app) : app_(app), journal_(app.getJournal("PeerSet"))
@@ -65,6 +67,7 @@ void
 PeerSetImpl::addPeers(
     std::size_t limit,
     std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+    Candidates candidates,
     std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded)
 {
     using ScoredPeer = std::pair<int, std::shared_ptr<Peer>>;
@@ -75,7 +78,10 @@ PeerSetImpl::addPeers(
     pairs.reserve(overlay.size());
 
     overlay.foreach([&](auto const& peer) {
-        auto const score = peer->getScore(hasItem(peer));
+        bool const has = hasItem(peer);
+        if (candidates == Candidates::WithItem && !has)
+            return;
+        auto const score = peer->getScore(has);
         pairs.emplace_back(score, std::move(peer));
     });
 
@@ -100,21 +106,21 @@ PeerSetImpl::sendRequest(
     protocol::MessageType type,
     std::shared_ptr<Peer> const& peer)
 {
-    auto packet = std::make_shared<Message>(message, type);
+    auto const packet = std::make_shared<Message>(message, type);
     if (peer)
     {
         peer->send(packet);
         return;
     }
 
-    for (auto id : peers_)
+    for (auto const id : peers_)
     {
-        if (auto p = app_.getOverlay().findPeerByShortID(id))
+        if (auto const p = app_.getOverlay().findPeerByShortID(id))
             p->send(packet);
     }
 }
 
-std::set<Peer::id_t> const&
+std::set<Peer::ID> const&
 PeerSetImpl::getPeerIds() const
 {
     return peers_;
@@ -154,6 +160,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         JLOG(j_.error()) << "DummyPeerSet addPeers should not be called";
@@ -168,10 +175,10 @@ public:
         JLOG(j_.error()) << "DummyPeerSet sendRequest should not be called";
     }
 
-    [[nodiscard]] std::set<Peer::id_t> const&
+    [[nodiscard]] std::set<Peer::ID> const&
     getPeerIds() const override
     {
-        static std::set<Peer::id_t> const kEmptyPeers;
+        static std::set<Peer::ID> const kEmptyPeers;
         JLOG(j_.error()) << "DummyPeerSet getPeerIds should not be called";
         return kEmptyPeers;
     }
@@ -184,6 +191,41 @@ std::unique_ptr<PeerSet>
 makeDummyPeerSet(Application& app)
 {
     return std::make_unique<DummyPeerSet>(app);
+}
+
+void
+sendLedgerDataRequest(
+    Application& app,
+    PeerSet& peerSet,
+    UInt256 const& hash,
+    protocol::TMGetLedger const& request,
+    std::shared_ptr<Peer> const& peer)
+{
+    bool const isTxSet{request.itype() == protocol::liTS_CANDIDATE};
+    auto const record = [&hash, isTxSet](Peer& asked) {
+        if (isTxSet)
+        {
+            asked.addTxSetRequest(hash);
+        }
+        else
+        {
+            asked.addLedgerDataRequest(hash);
+        }
+    };
+
+    if (peer)
+    {
+        record(*peer);
+    }
+    else
+    {
+        for (auto const id : peerSet.getPeerIds())
+        {
+            if (auto const p = app.getOverlay().findPeerByShortID(id))
+                record(*p);
+        }
+    }
+    peerSet.sendRequest(request, peer);
 }
 
 }  // namespace xrpl

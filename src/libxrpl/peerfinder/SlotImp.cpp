@@ -15,7 +15,7 @@ SlotImp::SlotImp(
     beast::ip::Endpoint const& localEndpoint,
     beast::ip::Endpoint remoteEndpoint,
     bool fixed,
-    clock_type& clock)
+    ClockType& clock)
     : recent(clock)
     , inbound_(true)
     , fixed_(fixed)
@@ -30,7 +30,7 @@ SlotImp::SlotImp(
 {
 }
 
-SlotImp::SlotImp(beast::ip::Endpoint remoteEndpoint, bool fixed, clock_type& clock)
+SlotImp::SlotImp(beast::ip::Endpoint remoteEndpoint, bool fixed, ClockType& clock)
     : recent(clock)
     , inbound_(false)
     , fixed_(fixed)
@@ -65,20 +65,18 @@ SlotImp::state(State state)
     // Can only become connected from outbound connect state
     XRPL_ASSERT(
         state != State::Connected || (!inbound_ && state_ == State::Connect),
-        "xrpl::peer_finder::SlotImp::state : input state is not connected an "
-        "invalid state");
+        "xrpl::peer_finder::SlotImp::state : connected only from outbound connect");
 
     // Can't gracefully close on an outbound connection attempt
     XRPL_ASSERT(
         state != State::Closing || state_ != State::Connect,
-        "xrpl::peer_finder::SlotImp::state : input state is not closing an "
-        "invalid state");
+        "xrpl::peer_finder::SlotImp::state : closing not from outbound connect");
 
     state_ = state;
 }
 
 void
-SlotImp::activate(clock_type::time_point const& now)
+SlotImp::activate(ClockType::time_point const& now)
 {
     // Can only become active from the accept or connected state
     XRPL_ASSERT(
@@ -95,7 +93,7 @@ Slot::~Slot() = default;
 
 //------------------------------------------------------------------------------
 
-SlotImp::RecentT::RecentT(clock_type& clock) : cache_(clock)
+SlotImp::RecentT::RecentT(ClockType& clock) : cache_(clock)
 {
 }
 
@@ -103,14 +101,11 @@ void
 SlotImp::RecentT::insert(beast::ip::Endpoint const& ep, std::uint32_t hops)
 {
     auto const result(cache_.emplace(ep, hops));
-    if (!result.second)
+    // NOTE Other logic depends on this <= inequality.
+    if (!result.second && hops <= result.first->second)
     {
-        // NOTE Other logic depends on this <= inequality.
-        if (hops <= result.first->second)
-        {
-            result.first->second = hops;
-            cache_.touch(result.first);
-        }
+        result.first->second = hops;
+        cache_.touch(result.first);
     }
 }
 

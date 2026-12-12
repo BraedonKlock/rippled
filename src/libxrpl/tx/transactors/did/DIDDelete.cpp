@@ -35,7 +35,7 @@ DIDDelete::deleteSLE(ApplyContext& ctx, Keylet sleKeylet, AccountID const owner)
 }
 
 TER
-DIDDelete::deleteSLE(ApplyView& view, SLE::pointer sle, AccountID const owner, beast::Journal j)
+DIDDelete::deleteSLE(ApplyView& view, SLE::Pointer sle, AccountID const owner, beast::Journal j)
 {
     // Remove object from owner directory
     if (!view.dirRemove(keylet::ownerDir(owner), (*sle)[sfOwnerNode], sle->key(), true))
@@ -52,7 +52,6 @@ DIDDelete::deleteSLE(ApplyView& view, SLE::pointer sle, AccountID const owner, b
 
     decreaseOwnerCountForObject(view, sleOwner, sle, 1, j);
 
-    // Remove object from ledger
     view.erase(sle);
     return tesSUCCESS;
 }
@@ -64,7 +63,7 @@ DIDDelete::doApply()
 }
 
 void
-DIDDelete::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+DIDDelete::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
     // No transaction-specific invariants yet (future work).
 }

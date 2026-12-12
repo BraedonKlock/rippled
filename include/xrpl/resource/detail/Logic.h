@@ -17,6 +17,7 @@
 #include <xrpl/resource/Disposition.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/resource/Gossip.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/resource/detail/Import.h>
 
 #include <mutex>
@@ -29,14 +30,14 @@ namespace xrpl::resource {
 class Logic
 {
 private:
-    using clock_type = Stopwatch;
-    using Imports = hash_map<std::string, Import>;
-    using Table = hash_map<Key, Entry, Key::Hasher, Key::KeyEqual>;
+    using ClockType = Stopwatch;
+    using Imports = HashMap<std::string, Import>;
+    using Table = HashMap<Key, Entry, Key::Hasher, Key::KeyEqual>;
     using EntryIntrusiveList = beast::List<Entry>;
 
     struct Stats
     {
-        Stats(beast::insight::Collector::ptr const& collector)
+        Stats(beast::insight::Collector::Ptr const& collector)
         {
             warn = collector->makeMeter("warn");
             drop = collector->makeMeter("drop");
@@ -76,10 +77,7 @@ private:
 
     //--------------------------------------------------------------------------
 public:
-    Logic(
-        beast::insight::Collector::ptr const& collector,
-        clock_type& clock,
-        beast::Journal journal)
+    Logic(beast::insight::Collector::Ptr const& collector, ClockType& clock, beast::Journal journal)
         : stats_(collector), clock_(clock), journal_(journal)
     {
     }
@@ -198,41 +196,38 @@ public:
     json::Value
     getJson(int threshold)
     {
-        clock_type::time_point const now(clock_.now());
+        ClockType::time_point const now(clock_.now());
 
         json::Value ret(json::ValueType::Object);
         std::scoped_lock const _(lock_);
 
         for (auto& inboundEntry : inbound_)
         {
-            int const localBalance = inboundEntry.localBalance.value(now);
-            if ((localBalance + inboundEntry.remoteBalance) >= threshold)
+            if (inboundEntry.balance(now) >= threshold)
             {
                 json::Value& entry = (ret[inboundEntry.toString()] = json::ValueType::Object);
-                entry[jss::local] = localBalance;
-                entry[jss::remote] = inboundEntry.remoteBalance;
+                entry[jss::local] = inboundEntry.localBalance(now);
+                entry[jss::remote] = inboundEntry.remoteBalance();
                 entry[jss::type] = "inbound";
             }
         }
         for (auto& outboundEntry : outbound_)
         {
-            int const localBalance = outboundEntry.localBalance.value(now);
-            if ((localBalance + outboundEntry.remoteBalance) >= threshold)
+            if (outboundEntry.balance(now) >= threshold)
             {
                 json::Value& entry = (ret[outboundEntry.toString()] = json::ValueType::Object);
-                entry[jss::local] = localBalance;
-                entry[jss::remote] = outboundEntry.remoteBalance;
+                entry[jss::local] = outboundEntry.localBalance(now);
+                entry[jss::remote] = outboundEntry.remoteBalance();
                 entry[jss::type] = "outbound";
             }
         }
         for (auto& adminEntry : admin_)
         {
-            int const localBalance = adminEntry.localBalance.value(now);
-            if ((localBalance + adminEntry.remoteBalance) >= threshold)
+            if (adminEntry.balance(now) >= threshold)
             {
                 json::Value& entry = (ret[adminEntry.toString()] = json::ValueType::Object);
-                entry[jss::local] = localBalance;
-                entry[jss::remote] = adminEntry.remoteBalance;
+                entry[jss::local] = adminEntry.localBalance(now);
+                entry[jss::remote] = adminEntry.remoteBalance();
                 entry[jss::type] = "admin";
             }
         }
@@ -243,7 +238,7 @@ public:
     Gossip
     exportConsumers()
     {
-        clock_type::time_point const now(clock_.now());
+        ClockType::time_point const now(clock_.now());
 
         Gossip gossip;
         std::scoped_lock const _(lock_);
@@ -253,7 +248,7 @@ public:
         for (auto& inboundEntry : inbound_)
         {
             Gossip::Item item;
-            item.balance = inboundEntry.localBalance.value(now);
+            item.balance = inboundEntry.localBalance(now);
             if (item.balance >= kMinimumGossipBalance)
             {
                 item.address = inboundEntry.key->address;
@@ -289,7 +284,7 @@ public:
                     Import::Item item;
                     item.balance = gossipItem.balance;
                     item.consumer = newInboundEndpoint(gossipItem.address);
-                    item.consumer.entry().remoteBalance += item.balance;
+                    item.consumer.entry().remoteSum += item.balance;
                     next.items.push_back(item);
                 }
             }
@@ -306,14 +301,14 @@ public:
                     Import::Item item;
                     item.balance = gossipItem.balance;
                     item.consumer = newInboundEndpoint(gossipItem.address);
-                    item.consumer.entry().remoteBalance += item.balance;
+                    item.consumer.entry().remoteSum += item.balance;
                     next.items.push_back(item);
                 }
 
                 Import& prev(resultIt->second);
                 for (auto& item : prev.items)
                 {
-                    item.consumer.entry().remoteBalance -= item.balance;
+                    item.consumer.entry().remoteSum -= item.balance;
                 }
 
                 std::swap(next, prev);
@@ -337,7 +332,7 @@ public:
             if (iter->whenExpires <= elapsed)
             {
                 JLOG(journal_.debug()) << "Expired " << *iter;
-                auto tableIter = table_.find(*iter->key);
+                auto const tableIter = table_.find(*iter->key);
                 ++iter;
                 erase(tableIter);
             }
@@ -355,7 +350,7 @@ public:
             {
                 for (auto& item : import.items)
                 {
-                    item.consumer.entry().remoteBalance -= item.balance;
+                    item.consumer.entry().remoteSum -= item.balance;
                 }
 
                 iter = importTable_.erase(iter);
@@ -434,13 +429,14 @@ public:
     Disposition
     charge(Entry& entry, Charge const& fee, std::string context = {})
     {
-        static constexpr Charge::value_type kFeeLogAsWarn = 3000;
-        static constexpr Charge::value_type kFeeLogAsInfo = 1000;
-        static constexpr Charge::value_type kFeeLogAsDebug = 100;
+        static constexpr Charge::ValueType kFeeLogAsWarn = 3000;
+        static constexpr Charge::ValueType kFeeLogAsInfo = 1000;
+        static constexpr Charge::ValueType kFeeLogAsDebug = 100;
         static_assert(
             kFeeLogAsWarn > kFeeLogAsInfo && kFeeLogAsInfo > kFeeLogAsDebug && kFeeLogAsDebug > 10);
 
-        static auto kGetStream = [](resource::Charge::value_type cost, beast::Journal& journal) {
+        static auto const kGetStream = [](resource::Charge::ValueType cost,
+                                          beast::Journal& journal) {
             if (cost >= kFeeLogAsWarn)
                 return journal.warn();
             if (cost >= kFeeLogAsInfo)
@@ -454,7 +450,7 @@ public:
             context = " (" + context + ")";
 
         std::scoped_lock const _(lock_);
-        clock_type::time_point const now(clock_.now());
+        ClockType::time_point const now(clock_.now());
         int const balance(entry.add(fee.cost(), now));
         JLOG(kGetStream(fee.cost(), journal_)) << "Charging " << entry << " for " << fee << context;
         return disposition(balance);
@@ -491,7 +487,7 @@ public:
 
         std::scoped_lock const _(lock_);
         bool drop(false);
-        clock_type::time_point const now(clock_.now());
+        ClockType::time_point const now(clock_.now());
         int const balance(entry.balance(now));
         if (balance >= kDropThreshold)
         {
@@ -519,7 +515,7 @@ public:
 
     static void
     writeList(
-        clock_type::time_point const now,
+        ClockType::time_point const now,
         beast::PropertyStream::Set& items,
         EntryIntrusiveList& list)
     {
@@ -530,15 +526,15 @@ public:
                 item["count"] = entry.refcount;
             item["name"] = entry.toString();
             item["balance"] = entry.balance(now);
-            if (entry.remoteBalance != 0)
-                item["remote_balance"] = entry.remoteBalance;
+            if (entry.remoteSum != 0)
+                item["remote_balance"] = entry.remoteBalance();
         }
     }
 
     void
     onWrite(beast::PropertyStream::Map& map)
     {
-        clock_type::time_point const now(clock_.now());
+        ClockType::time_point const now(clock_.now());
 
         std::scoped_lock const _(lock_);
 

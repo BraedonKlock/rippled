@@ -3,6 +3,7 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -27,7 +28,7 @@ namespace xrpl::detail {
 class ApplyStateTable
 {
 public:
-    using key_type = ReadView::key_type;
+    using Key = ReadView::Key;
 
 private:
     enum class Action {
@@ -37,10 +38,20 @@ private:
         Modify,
     };
 
-    using items_t = std::map<key_type, std::pair<Action, SLE::pointer>>;
+    using ItemsT = std::map<Key, std::pair<Action, SLE::Pointer>>;
 
-    items_t items_;
+    ItemsT items_;
     XRPAmount dropsDestroyed_{0};
+
+    // Memo of contiguous runs of erased base keys, so succ() stays linear
+    // instead of quadratic when a single transaction walks a directory it is
+    // deleting from (e.g. a payment consuming a deep order book).
+    // erasedRuns_[a] = b means every key of `base` in (a, b] is erased in
+    // items_. Facts depend only on the immutable base and on erasures, so they
+    // stay valid until an erased key is re-inserted (insert() clears the memo).
+    // Like items_, it is touched only by the single thread applying the
+    // transaction that owns this table, so it needs no synchronization.
+    mutable std::map<Key, Key> erasedRuns_;
 
 public:
     ApplyStateTable() = default;
@@ -55,26 +66,34 @@ public:
     void
     apply(RawView& to) const;
 
-    std::optional<TxMeta>
+    /**
+     * Writes the transaction and its changes to the base view.
+     *
+     * On a closed ledger or in a dry run the metadata is built first. If its
+     * serialized form is larger than a transaction entry can hold, nothing is
+     * written, not even the owner entries threaded while building it, and
+     * the outcome says so.
+     */
+    [[nodiscard]] ApplyOutcome
     apply(
         OpenView& to,
         STTx const& tx,
         TER ter,
         std::optional<STAmount> const& deliver,
-        std::optional<uint256 const> const& parentBatchId,
+        std::optional<UInt256 const> const& parentBatchId,
         bool isDryRun,
         beast::Journal j);
 
     [[nodiscard]] bool
     exists(ReadView const& base, Keylet const& k) const;
 
-    [[nodiscard]] std::optional<key_type>
-    succ(ReadView const& base, key_type const& key, std::optional<key_type> const& last) const;
+    [[nodiscard]] std::optional<Key>
+    succ(ReadView const& base, Key const& key, std::optional<Key> const& last) const;
 
-    [[nodiscard]] SLE::const_pointer
+    [[nodiscard]] SLE::ConstPointer
     read(ReadView const& base, Keylet const& k) const;
 
-    SLE::pointer
+    SLE::Pointer
     peek(ReadView const& base, Keylet const& k);
 
     [[nodiscard]] std::size_t
@@ -84,25 +103,25 @@ public:
     visit(
         ReadView const& base,
         std::function<void(
-            uint256 const& key,
+            UInt256 const& key,
             bool isDelete,
-            SLE::const_ref before,
-            SLE::const_ref after)> const& func) const;
+            SLE::ConstRef before,
+            SLE::ConstRef after)> const& func) const;
 
     void
-    erase(ReadView const& base, SLE::ref sle);
+    erase(ReadView const& base, SLE::Ref sle);
 
     void
-    rawErase(ReadView const& base, SLE::ref sle);
+    rawErase(ReadView const& base, SLE::Ref sle);
 
     void
-    insert(ReadView const& base, SLE::ref sle);
+    insert(ReadView const& base, SLE::Ref sle);
 
     void
-    update(ReadView const& base, SLE::ref sle);
+    update(ReadView const& base, SLE::Ref sle);
 
     void
-    replace(ReadView const& base, SLE::ref sle);
+    replace(ReadView const& base, SLE::Ref sle);
 
     void
     destroyXRP(XRPAmount const& fee);
@@ -115,13 +134,13 @@ public:
     }
 
 private:
-    using Mods = hash_map<key_type, SLE::pointer>;
+    using Mods = HashMap<Key, SLE::Pointer>;
 
     static void
-    threadItem(TxMeta& meta, SLE::ref to);
+    threadItem(TxMeta& meta, SLE::Ref to);
 
-    SLE::pointer
-    getForMod(ReadView const& base, key_type const& key, Mods& mods, beast::Journal j);
+    SLE::Pointer
+    getForMod(ReadView const& base, Key const& key, Mods& mods, beast::Journal j);
 
     void
     threadTx(ReadView const& base, TxMeta& meta, AccountID const& to, Mods& mods, beast::Journal j);
@@ -130,7 +149,7 @@ private:
     threadOwners(
         ReadView const& base,
         TxMeta& meta,
-        SLE::const_ref sle,
+        SLE::ConstRef sle,
         Mods& mods,
         beast::Journal j);
 };

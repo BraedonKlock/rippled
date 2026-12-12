@@ -1,7 +1,8 @@
 # check-tools snapshots
 
 These files capture the output of [`bin/check-tools.sh`](../../bin/check-tools.sh)
-— the versions of the development tooling — in each Nix environment:
+— the version and resolved store path of each development tool — in each Nix
+environment:
 
 | File                   | Environment                          |
 | ---------------------- | ------------------------------------ |
@@ -17,17 +18,25 @@ So if you change the environment (bump the image tag in
 and commit the affected snapshots.
 
 Each snapshot is `check-tools.sh` stdout with the git-clone connectivity check
-skipped (`CHECK_TOOLS_SKIP_CLONE=1`), so it contains only deterministic version
-data. On macOS the dev-shell greeting that `nix develop` prints first is dropped
-with `sed -n '/^Detected OS:/,$p'`.
+skipped (`CHECK_TOOLS_SKIP_CLONE=1`), so it is deterministic for a given
+environment. On macOS the dev-shell greeting that `nix develop` prints first is
+dropped with `sed -n '/^Detected OS:/,$p'`.
+
+The store paths carry their derivation hash, so they change whenever a tool is
+rebuilt — a `flake.lock` update generally rewrites most of them even when no
+version moves. That is deliberate: it makes tooling changes visible in review.
+
+Tools scoped to a single dev shell rather than to `commonPackages` do not appear
+here: `check-tools.sh` keys those off `XRPL_DEVSHELL`, and none of the three
+environments above is such a shell. Adding to one needs no snapshot update.
 
 ## Regenerating
 
 The two Linux snapshots come from the `nix-ubuntu` image (Docker or a compatible
-runtime such as Apple `container`). The image tag is pinned in `linux.json`:
+runtime such as Apple `container`). The image is pinned in `linux.json`:
 
 ```bash
-img="ghcr.io/xrplf/xrpld/nix-ubuntu:$(jq -r .image_tag .github/scripts/strategy-matrix/linux.json)"
+img=$(jq -r '.image.build | split("{distro}") | join("ubuntu")' .github/scripts/strategy-matrix/linux.json)
 
 for arch in amd64 arm64; do
     container run --rm -i -e CHECK_TOOLS_SKIP_CLONE=1 -a "${arch}" --entrypoint bash "${img}" -s \

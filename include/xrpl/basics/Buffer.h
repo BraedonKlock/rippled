@@ -3,6 +3,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/beast/utility/instrumentation.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -21,7 +22,7 @@ private:
     std::size_t size_ = 0;
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
     Buffer() = default;
 
@@ -29,7 +30,8 @@ public:
      * Create an uninitialized buffer with the given size.
      */
     explicit Buffer(std::size_t size)
-        : p_((size != 0u) ? new std::uint8_t[size] : nullptr), size_(size)
+        : p_((size != 0u) ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr)
+        , size_(size)
     {
     }
 
@@ -157,6 +159,19 @@ public:
     /** @} */
 
     /**
+     * Set every byte in the buffer to the given value.
+     *
+     * The size is unchanged, and this is a no-op on an empty buffer.
+     *
+     * @param value the byte to write to every position.
+     */
+    void
+    fill(std::uint8_t value) noexcept
+    {
+        std::fill_n(p_.get(), size_, value);
+    }
+
+    /**
      * Reset the buffer.
      * All memory is deallocated. The resulting size is 0.
      */
@@ -176,7 +191,7 @@ public:
     {
         if (n != size_)
         {
-            p_.reset((n != 0u) ? new std::uint8_t[n] : nullptr);
+            p_ = (n != 0u) ? std::make_unique_for_overwrite<std::uint8_t[]>(n) : nullptr;
             size_ = n;
         }
         return p_.get();
@@ -189,25 +204,25 @@ public:
         return alloc(n);
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return p_.get();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return p_.get();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return p_.get() + size_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return p_.get() + size_;
@@ -224,12 +239,6 @@ operator==(Buffer const& lhs, Buffer const& rhs) noexcept
         return true;
 
     return std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
-}
-
-inline bool
-operator!=(Buffer const& lhs, Buffer const& rhs) noexcept
-{
-    return !(lhs == rhs);
 }
 
 }  // namespace xrpl

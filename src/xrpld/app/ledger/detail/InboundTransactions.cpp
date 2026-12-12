@@ -9,7 +9,6 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/beast/insight/Collector.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
-#include <xrpl/resource/Fees.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
@@ -37,7 +36,7 @@ class InboundTransactionSet
     // A transaction set we generated, acquired, or are acquiring
 public:
     std::uint32_t seq;
-    TransactionAcquire::pointer acquire;
+    TransactionAcquire::Pointer acquire;
     std::shared_ptr<SHAMap> set;
 
     InboundTransactionSet(std::uint32_t seq, std::shared_ptr<SHAMap> const& set)
@@ -56,27 +55,27 @@ class InboundTransactionsImp : public InboundTransactions
 public:
     InboundTransactionsImp(
         Application& app,
-        beast::insight::Collector::ptr const& collector,
+        beast::insight::Collector::Ptr const& collector,
         std::function<void(std::shared_ptr<SHAMap> const&, bool)> gotSet,
         std::unique_ptr<PeerSetBuilder> peerSetBuilder)
         : app_(app)
-        , zeroSet_(map_[uint256()])
+        , zeroSet_(map_[UInt256()])
         , gotSet_(std::move(gotSet))
         , peerSetBuilder_(std::move(peerSetBuilder))
         , j_(app_.getJournal("InboundTransactions"))
     {
         zeroSet_.set =
-            std::make_shared<SHAMap>(SHAMapType::TRANSACTION, uint256(), app_.getNodeFamily());
+            std::make_shared<SHAMap>(SHAMapType::TRANSACTION, UInt256(), app_.getNodeFamily());
         zeroSet_.set->setUnbacked();
     }
 
-    TransactionAcquire::pointer
-    getAcquire(uint256 const& hash)
+    TransactionAcquire::Pointer
+    getAcquire(UInt256 const& hash)
     {
         {
             std::scoped_lock const sl(lock_);
 
-            auto it = map_.find(hash);
+            auto const it = map_.find(hash);
 
             if (it != map_.end())
                 return it->second.acquire;
@@ -84,25 +83,37 @@ public:
         return {};
     }
 
-    std::shared_ptr<SHAMap>
-    getSet(uint256 const& hash, bool acquire) override
+    bool
+    isAcquiring(UInt256 const& hash) override
     {
-        TransactionAcquire::pointer ta;
+        std::scoped_lock const sl{lock_};
+        auto const it = map_.find(hash);
+        return it != map_.end() && it->second.acquire != nullptr;
+    }
+
+    std::shared_ptr<SHAMap>
+    getSet(UInt256 const& hash, bool acquire) override
+    {
+        TransactionAcquire::Pointer ta;
 
         {
-            std::scoped_lock const sl(lock_);
+            std::unique_lock sl{lock_};
 
-            if (auto it = map_.find(hash); it != map_.end())
+            if (auto const it = map_.find(hash); it != map_.end())
             {
+                auto set{it->second.set};
                 if (acquire)
                 {
                     it->second.seq = seq_;
-                    if (it->second.acquire)
+                    // Revived after the lock is released, since it takes the acquisition's own
+                    // lock, which a batch of nodes holds a while.
+                    if (auto const existing{it->second.acquire})
                     {
-                        it->second.acquire->stillNeed();
+                        sl.unlock();
+                        existing->stillNeed();
                     }
                 }
-                return it->second.set;
+                return set;
             }
 
             if (!acquire || stopping_)
@@ -127,18 +138,24 @@ public:
     gotData(
         LedgerHash const& hash,
         std::shared_ptr<Peer> peer,
-        std::shared_ptr<protocol::TMLedgerData> packetPtr) override
+        std::shared_ptr<protocol::TMLedgerData> packetPtr,
+        bool requested) override
     {
         protocol::TMLedgerData const& packet = *packetPtr;
 
         JLOG(j_.trace()) << "Got data (" << packet.nodes().size()
                          << ") for acquiring ledger: " << hash;
 
-        TransactionAcquire::pointer const ta = getAcquire(hash);
-
+        TransactionAcquire::Pointer const ta = getAcquire(hash);
         if (ta == nullptr)
+            return;
+
+        // A failed set stays registered until consensus drops it or it falls more than
+        // kSetKeepRounds behind, and a complete one until giveSet() runs. takeNodes() would use
+        // none of their nodes, so they are not parsed.
+        if (!ta->wantsNodes())
         {
-            peer->charge(resource::kFeeUselessData, "ledger_data useless");
+            JLOG(j_.trace()) << "Got data for TX set " << hash << " that is complete or failed";
             return;
         }
 
@@ -150,37 +167,27 @@ public:
             auto treeNode = getTreeNode(ledgerNode.nodedata());
             if (!treeNode)
             {
-                JLOG(j_.warn()) << "Got invalid node data for TX set " << hash << " from peer "
-                                << peer->id();
-                peer->charge(resource::kFeeInvalidData, "ledger_node.node_data invalid");
+                JLOG(ledgerDataStream(j_, requested))
+                    << "Got invalid node data for TX set " << hash << " from peer " << peer->id();
                 return;
             }
 
             auto const nodeID = getSHAMapNodeID(ledgerNode, *treeNode);
             if (!nodeID)
             {
-                JLOG(j_.warn()) << "Got invalid node id for TX set " << hash << " from peer "
-                                << peer->id();
-                peer->charge(resource::kFeeInvalidData, "ledger_node.node_id invalid");
+                JLOG(ledgerDataStream(j_, requested))
+                    << "Got invalid node id for TX set " << hash << " from peer " << peer->id();
                 return;
             }
 
             data.emplace_back(*nodeID, std::move(treeNode));
         }
 
-        auto const san = ta->takeNodes(std::move(data), peer);
-        if (san.isInvalid())
-        {
-            peer->charge(resource::kFeeInvalidData, "ledger_data invalid");
-        }
-        else if (!san.isUseful())
-        {
-            peer->charge(resource::kFeeUselessData, "ledger_data useless");
-        }
+        ta->takeNodes(std::move(data), peer, requested);
     }
 
     void
-    giveSet(uint256 const& hash, std::shared_ptr<SHAMap> const& set, bool fromAcquire) override
+    giveSet(UInt256 const& hash, std::shared_ptr<SHAMap> const& set, bool fromAcquire) override
     {
         bool isNew = true;
 
@@ -247,7 +254,7 @@ public:
     }
 
 private:
-    using MapType = hash_map<uint256, InboundTransactionSet>;
+    using MapType = HashMap<UInt256, InboundTransactionSet>;
 
     Application& app_;
 
@@ -274,7 +281,7 @@ InboundTransactions::~InboundTransactions() = default;
 std::unique_ptr<InboundTransactions>
 makeInboundTransactions(
     Application& app,
-    beast::insight::Collector::ptr const& collector,
+    beast::insight::Collector::Ptr const& collector,
     std::function<void(std::shared_ptr<SHAMap> const&, bool)> gotSet)
 {
     return std::make_unique<InboundTransactionsImp>(

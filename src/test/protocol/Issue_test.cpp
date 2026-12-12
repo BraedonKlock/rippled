@@ -25,7 +25,7 @@ namespace xrpl {
 class Issue_test : public beast::unit_test::Suite
 {
 public:
-    using Domain = uint256;
+    using Domain = UInt256;
 
     // Comparison, hash tests for uint60 (via base_uint)
     template <typename Unsigned>
@@ -230,8 +230,8 @@ public:
         AccountID const i2(2);
         Issue const a1(c1, i1);
         Issue const a2(c2, i2);
-        uint256 const domain1{1};
-        uint256 const domain2{2};
+        UInt256 const domain1{1};
+        UInt256 const domain2{2};
 
         Set c;
 
@@ -267,8 +267,8 @@ public:
         AccountID const i2(2);
         Issue const a1(c1, i1);
         Issue const a2(c2, i2);
-        uint256 const domain1{1};
-        uint256 const domain2{2};
+        UInt256 const domain1{1};
+        UInt256 const domain2{2};
 
         Map c;
 
@@ -304,10 +304,10 @@ public:
         testIssueDomainSet<std::set<std::pair<Issue, Domain>>>();
 
         testcase("hash_set <std::pair<Issue, Domain>>");
-        testIssueDomainSet<hash_set<std::pair<Issue, Domain>>>();
+        testIssueDomainSet<HashSet<std::pair<Issue, Domain>>>();
 
         testcase("hash_set <std::pair<Issue, Domain>>");
-        testIssueDomainSet<hash_set<std::pair<Issue, Domain>>>();
+        testIssueDomainSet<HashSet<std::pair<Issue, Domain>>>();
     }
 
     void
@@ -321,16 +321,16 @@ public:
 
 #if XRPL_ASSETS_ENABLE_STD_HASH
         testcase("hash_map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<hash_map<std::pair<Issue, Domain>, int>>();
+        testIssueDomainMap<HashMap<std::pair<Issue, Domain>, int>>();
 
         testcase("hash_map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<hash_map<std::pair<Issue, Domain>, int>>();
+        testIssueDomainMap<HashMap<std::pair<Issue, Domain>, int>>();
 
         testcase("hardened_hash_map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<hardened_hash_map<std::pair<Issue, Domain>, int>>();
+        testIssueDomainMap<HardenedHashMap<std::pair<Issue, Domain>, int>>();
 
         testcase("hardened_hash_map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<hardened_hash_map<std::pair<Issue, Domain>, int>>();
+        testIssueDomainMap<HardenedHashMap<std::pair<Issue, Domain>, int>>();
 #endif
     }
 
@@ -352,10 +352,10 @@ public:
 #endif
 
         testcase("hash_set <Issue>");
-        testIssueSet<hash_set<Issue>>();
+        testIssueSet<HashSet<Issue>>();
 
         testcase("hash_set <Issue>");
-        testIssueSet<hash_set<Issue>>();
+        testIssueSet<HashSet<Issue>>();
     }
 
     void
@@ -375,10 +375,10 @@ public:
         testIssueMap<std::unordered_map<Issue, int>>();
 
         testcase("hash_map <Issue, int>");
-        testIssueMap<hash_map<Issue, int>>();
+        testIssueMap<HashMap<Issue, int>>();
 
         testcase("hash_map <Issue, int>");
-        testIssueMap<hash_map<Issue, int>>();
+        testIssueMap<HashMap<Issue, int>>();
 
 #endif
     }
@@ -401,8 +401,8 @@ public:
         Issue const a2(c1, i2);
         Issue const a3(c2, i2);
         Issue const a4(c3, i2);
-        uint256 const domain1{1};
-        uint256 const domain2{2};
+        UInt256 const domain1{1};
+        UInt256 const domain2{2};
 
         // Books without domains
         BEAST_EXPECT(Book(a1, a2, std::nullopt) != Book(a2, a3, std::nullopt));
@@ -482,24 +482,6 @@ public:
 
         std::hash<Book> const hash;
 
-        //         log << std::hex << hash (Book (a1, a2));
-        //         log << std::hex << hash (Book (a1, a2));
-        //
-        //         log << std::hex << hash (Book (a1, a3));
-        //         log << std::hex << hash (Book (a1, a3));
-        //
-        //         log << std::hex << hash (Book (a1, a4));
-        //         log << std::hex << hash (Book (a1, a4));
-        //
-        //         log << std::hex << hash (Book (a2, a3));
-        //         log << std::hex << hash (Book (a2, a3));
-        //
-        //         log << std::hex << hash (Book (a2, a4));
-        //         log << std::hex << hash (Book (a2, a4));
-        //
-        //         log << std::hex << hash (Book (a3, a4));
-        //         log << std::hex << hash (Book (a3, a4));
-
         BEAST_EXPECT(hash(Book(a1, a2, std::nullopt)) == hash(Book(a1, a2, std::nullopt)));
         BEAST_EXPECT(hash(Book(a1, a3, std::nullopt)) == hash(Book(a1, a3, std::nullopt)));
         BEAST_EXPECT(hash(Book(a1, a4, std::nullopt)) == hash(Book(a1, a4, std::nullopt)));
@@ -562,8 +544,8 @@ public:
         Book const b1(a1, a2, std::nullopt);
         Book const b2(a2, a1, std::nullopt);
 
-        uint256 const domain1{1};
-        uint256 const domain2{2};
+        UInt256 const domain1{1};
+        UInt256 const domain2{2};
 
         Book const b1D1(a1, a2, domain1);
         Book const b2D1(a2, a1, domain1);
@@ -693,25 +675,20 @@ public:
         Book const b1(a1, a2, std::nullopt);
         Book const b2(a2, a1, std::nullopt);
 
-        uint256 const domain1{1};
-        uint256 const domain2{2};
+        UInt256 const domain1{1};
+        UInt256 const domain2{2};
 
         Book const b1D1(a1, a2, domain1);
         Book const b2D1(a2, a1, domain1);
         Book const b1D2(a1, a2, domain2);
         Book const b2D2(a2, a1, domain2);
 
-        // typename Map::value_type value_type;
-        // std::pair <Book const, int> value_type;
-
         {
             Map c;
 
-            // c.insert (value_type (b1, 1));
             c.insert(std::make_pair(b1, 1));
             if (!BEAST_EXPECT(c.size() == 1))
                 return;
-            // c.insert (value_type (b2, 2));
             c.insert(std::make_pair(b2, 1));
             if (!BEAST_EXPECT(c.size() == 2))
                 return;
@@ -729,11 +706,9 @@ public:
         {
             Map c;
 
-            // c.insert (value_type (b1, 1));
             c.insert(std::make_pair(b1, 1));
             if (!BEAST_EXPECT(c.size() == 1))
                 return;
-            // c.insert (value_type (b2, 2));
             c.insert(std::make_pair(b2, 1));
             if (!BEAST_EXPECT(c.size() == 2))
                 return;
@@ -833,10 +808,10 @@ public:
 #endif
 
         testcase("hash_set <Book>");
-        testBookSet<hash_set<Book>>();
+        testBookSet<HashSet<Book>>();
 
         testcase("hash_set <Book>");
-        testBookSet<hash_set<Book>>();
+        testBookSet<HashSet<Book>>();
     }
 
     void
@@ -856,10 +831,10 @@ public:
         testBookMap<std::unordered_map<Book, int>>();
 
         testcase("hash_map <Book, int>");
-        testBookMap<hash_map<Book, int>>();
+        testBookMap<HashMap<Book, int>>();
 
         testcase("hash_map <Book, int>");
-        testBookMap<hash_map<Book, int>>();
+        testBookMap<HashMap<Book, int>>();
 #endif
     }
 

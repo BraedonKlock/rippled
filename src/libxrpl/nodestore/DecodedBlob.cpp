@@ -25,8 +25,6 @@ DecodedBlob::DecodedBlob(void const* key, void const* value, int valueBytes) : k
 
     dataBytes_ = std::max(0, valueBytes - 9);
 
-    // VFALCO NOTE What about bytes 4 through 7 inclusive?
-
     if (valueBytes > 8)
     {
         auto const* byte = static_cast<unsigned char const*>(value);
@@ -63,7 +61,7 @@ DecodedBlob::createObject()
     {
         Blob data(objectData_, objectData_ + dataBytes_);
 
-        object = NodeObject::createObject(objectType_, std::move(data), uint256::fromVoid(key_));
+        object = NodeObject::createObject(objectType_, std::move(data), UInt256::fromVoid(key_));
     }
 
     return object;

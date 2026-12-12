@@ -5,8 +5,14 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/SeqProxy.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <functional>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -30,10 +36,10 @@ operator<(CanonicalTXSet::Key const& lhs, CanonicalTXSet::Key const& rhs)
     return lhs.txId_ < rhs.txId_;
 }
 
-uint256
-CanonicalTXSet::accountKey(AccountID const& account)
+UInt256
+CanonicalTXSet::accountKey(AccountID const& account) const
 {
-    uint256 ret = beast::kZero;
+    UInt256 ret = beast::kZero;
     memcpy(ret.begin(), account.begin(), account.size());
     ret ^= salt_;
     return ret;
@@ -62,7 +68,7 @@ CanonicalTXSet::popAcctTransaction(std::shared_ptr<STTx const> const& tx)
     //  3. After handling all transactions with Sequences, return Tickets
     //     with the lowest Ticket ID first.
     std::shared_ptr<STTx const> result;
-    uint256 const effectiveAccount{accountKey(tx->getAccountID(sfAccount))};
+    UInt256 const effectiveAccount{accountKey(tx->getAccountID(sfAccount))};
 
     auto const seqProxy = tx->getSeqProxy();
     Key const after(effectiveAccount, seqProxy, beast::kZero);
@@ -76,6 +82,56 @@ CanonicalTXSet::popAcctTransaction(std::shared_ptr<STTx const> const& tx)
     }
 
     return result;
+}
+
+CanonicalTXSet::ConstIterator
+CanonicalTXSet::accountBegin(UInt256 const& effectiveAccount) const
+{
+    // The smallest key for the account: sequences sort before tickets.
+    return map_.lower_bound(Key{effectiveAccount, SeqProxy::rawSequence(0), beast::kZero});
+}
+
+CanonicalTXSet::ConstIterator
+CanonicalTXSet::accountEnd(UInt256 const& effectiveAccount) const
+{
+    // The largest key for the account: tickets sort after sequences. Searching past it rather
+    // than for effectiveAccount + 1 avoids wrapping around when every bit of the key is set.
+    return map_.upper_bound(
+        Key{effectiveAccount,
+            SeqProxy::rawTicket(std::numeric_limits<std::uint32_t>::max()),
+            ~UInt256{beast::kZero}});
+}
+
+std::size_t
+CanonicalTXSet::accountTxCount(AccountID const& account) const
+{
+    UInt256 const effectiveAccount{accountKey(account)};
+    return std::distance(accountBegin(effectiveAccount), accountEnd(effectiveAccount));
+}
+
+std::size_t
+CanonicalTXSet::eraseAccountTxsIf(
+    AccountID const& account,
+    std::function<bool(STTx const&)> const& pred)
+{
+    UInt256 const effectiveAccount{accountKey(account)};
+
+    std::size_t erased = 0;
+    // Erasing never invalidates the end iterator: it belongs to another account or is map_.end().
+    auto const end = accountEnd(effectiveAccount);
+    for (auto it = accountBegin(effectiveAccount); it != end;)
+    {
+        if (pred(*it->second))
+        {
+            it = map_.erase(it);
+            ++erased;
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    return erased;
 }
 
 }  // namespace xrpl

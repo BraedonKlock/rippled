@@ -20,6 +20,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/ApplyContext.h>
 #include <xrpl/tx/applySteps.h>
+#include <xrpl/tx/invariants/InvariantRunner.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -41,13 +42,13 @@ public:
     STTx const& tx;
     Rules const rules;
     ApplyFlags flags;
-    std::optional<uint256 const> parentBatchId;
+    std::optional<UInt256 const> parentBatchId;
     beast::Journal const j;
 
     PreflightContext(
         ServiceRegistry& registry,
         STTx const& tx,
-        uint256 parentBatchId,
+        UInt256 parentBatchId,
         Rules rules,
         ApplyFlags flags,
         beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
@@ -58,7 +59,13 @@ public:
         , parentBatchId(parentBatchId)
         , j(j)
     {
-        XRPL_ASSERT((flags & TapBatch) == TapBatch, "Batch apply flag should be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == TapBatch,
+            "xrpl::PreflightContext::PreflightContext : Batch apply flag should be set");
+        XRPL_ASSERT_IF(
+            (flags & TapProposal) != TapNone,
+            (flags & TapDryRun) != TapNone,
+            "xrpl::PreflightContext::PreflightContext : proposal preflight implies dry run");
     }
 
     PreflightContext(
@@ -69,7 +76,13 @@ public:
         beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
         : registry(registry), tx(tx), rules(std::move(rules)), flags(flags), j(j)
     {
-        XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == 0,
+            "xrpl::PreflightContext::PreflightContext : Batch apply flag should not be set");
+        XRPL_ASSERT_IF(
+            (flags & TapProposal) != TapNone,
+            (flags & TapDryRun) != TapNone,
+            "xrpl::PreflightContext::PreflightContext : proposal preflight implies dry run");
     }
 
     PreflightContext&
@@ -87,7 +100,7 @@ public:
     TER preflightResult;
     ApplyFlags flags;
     STTx const& tx;
-    std::optional<uint256 const> const parentBatchId;
+    std::optional<UInt256 const> const parentBatchId;
     beast::Journal const j;
 
     PreclaimContext(
@@ -96,7 +109,7 @@ public:
         TER preflightResult,
         STTx const& tx,
         ApplyFlags flags,
-        std::optional<uint256> parentBatchId,
+        std::optional<UInt256> parentBatchId,
         beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
         : registry(registry)
         , view(view)
@@ -108,7 +121,8 @@ public:
     {
         XRPL_ASSERT(
             parentBatchId.has_value() == ((flags & TapBatch) == TapBatch),
-            "Parent Batch ID should be set if batch apply flag is set");
+            "xrpl::PreclaimContext::PreclaimContext : Parent Batch ID should be set if batch apply "
+            "flag is set");
     }
 
     PreclaimContext(
@@ -120,7 +134,9 @@ public:
         beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
         : PreclaimContext(registry, view, preflightResult, tx, flags, std::nullopt, j)
     {
-        XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == 0,
+            "xrpl::PreclaimContext::PreclaimContext : Batch apply flag should not be set");
     }
 
     PreclaimContext&
@@ -147,7 +163,7 @@ struct FeePayer
     FeePayerType type{FeePayerType::Account};
 };
 
-class Transactor
+class Transactor : public TxInvariantCheck
 {
 protected:
     ApplyContext& ctx_;
@@ -158,7 +174,7 @@ protected:
     XRPAmount preFeeBalance_{};  // Balance before fees.
 
 public:
-    virtual ~Transactor() = default;
+    ~Transactor() override = default;
     Transactor(Transactor const&) = delete;
     Transactor&
     operator=(Transactor const&) = delete;
@@ -184,19 +200,64 @@ public:
     }
 
     /**
+     * Which invariant layers to check.
+     *
+     * Full runs the protocol invariants plus the transaction-specific
+     * check.  This is always the scope of the initial pass, even when the
+     * tentative TER is a tec: a bug or exploit could still mutate ledger
+     * state, so transaction-specific invariants must run for failed
+     * transactions too.
+     *
+     * ProtocolOnly runs only the protocol invariants and is used
+     * exclusively for the second invariant pass that follows a
+     * fee-claim reset — specifically, the reset that resetToFeeClaim
+     * performs when the initial invariant pass returns
+     * tecINVARIANT_FAILED or the metadata is too large to record, rolling
+     * the transaction's effects back to a fee-claim-only state.  In that
+     * reduced state the
+     * transaction-specific post-conditions no longer apply, but the
+     * protocol invariants must still hold against the fee claim itself.
+     * ProtocolOnly is not intended for other context discards (e.g. the
+     * reset used to handle tecOVERSIZE/tecKILLED/etc. in
+     * processPersistentChanges, or the ctx_.discard() done under
+     * TapFailHard); those paths do not re-run invariants at all.
+     */
+    enum class InvariantScope { Full, ProtocolOnly };
+
+    /**
      * Check all invariants for the current transaction.
      *
-     * Runs transaction-specific invariants first (visitInvariantEntry +
-     * finalizeInvariants), then protocol-level invariants.  Both layers
-     * always run; the worst failure code is returned.
+     * Delegates to the free xrpl::checkInvariants runner.  When @p scope is
+     * InvariantScope::Full, this transactor is passed so both layers
+     * share a single walk of the modified ledger entries.  A failure in
+     * either layer fails the transaction the same way: tecINVARIANT_FAILED
+     * on the first pass, which the caller may respond to by rolling the
+     * transaction back to a fee-claim state and re-invoking this with
+     * InvariantScope::ProtocolOnly; a failure on that post-reset pass
+     * escalates to tefINVARIANT_FAILED.
      *
      * @param result  the tentative TER from transaction processing.
      * @param fee     the fee consumed by the transaction.
+     * @param scope   which invariant layers to check.
      *
      * @return the final TER after all invariant checks.
      */
     [[nodiscard]] TER
-    checkInvariants(TER result, XRPAmount fee);
+    checkInvariants(TER result, XRPAmount fee, InvariantScope scope);
+
+    /**
+     * Checks that the transaction's signer may sign for its account in @p view: the account's
+     * master key, regular key or signer list, or those of a delegate the account permits.
+     *
+     * A co-signing sponsor is checked the same way. Other co-signers, such as the `BatchSigners` of
+     * a `Batch` or the counterparty of a `LoanSet`, are not checked.
+     *
+     * Signatures are not verified; `STTx::checkSign` does that.
+     *
+     * @return tesSUCCESS if the signer is authorized, otherwise why not.
+     */
+    static NotTEC
+    checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j);
 
     /////////////////////////////////////////////////////
     /*
@@ -227,6 +288,13 @@ public:
     // Returns the base fee plus extra base fee units, not scaled for load.
     static XRPAmount
     calculateBaseFee(ReadView const& view, STTx const& tx, std::uint32_t extraBaseFeeMultiplier);
+
+    // Exposed for invariant checks (e.g. ValidVault) that need to know which
+    // ledger entry actually pays a transaction's fee, distinguishing an
+    // ordinary sender, a delegate, and pre-funded vs. co-signed fee
+    // sponsorship.
+    static FeePayer
+    getFeePayer(ReadView const& view, STTx const& tx);
 
     /* Do NOT define an invokePreflight function in a derived class.
        Instead, define:
@@ -329,11 +397,27 @@ public:
     /////////////////////////////////////////////////////
 
     // Interface used by AccountDelete
+    /**
+     * This method removes one Ticket ledger-object from the ledger. AccountDelete uses it to
+     * clean up Ticket objects en masse.
+     *
+     * This method reduces the TicketCount and the OwnerCount of the Owner AccountRoot object. If
+     * a TransactionProposal reserved this Ticket, that proposal is deleted as well: once the
+     * Ticket is gone, its proposed transaction can never be applied (tefNO_TICKET).
+     *
+     * @param view         the apply view for making changes.
+     * @param account      the account which owns the Ticket object.
+     * @param ticketIndex  ticketIndex is used to construct the ledger-entry ID of Ticket object.
+     * @param j            the journal reference used to log messages.
+     *
+     * @return `tesSUCCESS` on success. `tefBAD_LEDGER` if the Ticket or its
+     * owner's AccountRoot is not found in the apply-view ledger.
+     */
     static TER
     ticketDelete(
         ApplyView& view,
         AccountID const& account,
-        uint256 const& ticketIndex,
+        UInt256 const& ticketIndex,
         beast::Journal j);
 
 protected:
@@ -366,7 +450,7 @@ protected:
      *                  to detect deletions.
      */
     virtual void
-    visitInvariantEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after) = 0;
+    visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) = 0;
 
     /**
      * Check transaction-specific post-conditions after all entries have
@@ -401,7 +485,7 @@ protected:
      * @param baseFee The base fee of a candidate transaction
      * @see xrpl::calculateBaseFee
      * @param fees Fee settings from the current ledger
-     * @param flags Transaction processing fees
+     * @param flags Transaction processing flags
      */
     static XRPAmount
     minimumFee(ServiceRegistry& registry, XRPAmount baseFee, Fees const& fees, ApplyFlags flags);
@@ -414,7 +498,7 @@ protected:
     checkSign(
         ReadView const& view,
         ApplyFlags flags,
-        std::optional<uint256 const> const& parentBatchId,
+        std::optional<UInt256 const> const& parentBatchId,
         AccountID const& idAccount,
         STObject const& sigObject,
         beast::Journal const j,
@@ -473,7 +557,7 @@ protected:
         ReadView const& view,
         AccountID const& idSigner,
         AccountID const& idAccount,
-        SLE::const_pointer sleAccount,
+        SLE::ConstPointer sleAccount,
         beast::Journal const j);
 
     static NotTEC
@@ -494,18 +578,44 @@ private:
     std::pair<TER, XRPAmount>
     reset(XRPAmount fee);
 
-    static FeePayer
-    getFeePayer(ReadView const& view, STTx const& tx);
+    /**
+     * Reset the view like reset(), but keep `result` unless the reset itself fails.
+     *
+     * @return `result` (or the reset error) and the fee actually charged.
+     */
+    std::pair<TER, XRPAmount>
+    resetKeepResult(TER result, XRPAmount fee);
+
+    /**
+     * Roll the transaction's effects back to a fee claim for `result` and
+     * re-check the protocol invariants against it.
+     *
+     * This is the reset referenced by InvariantScope::ProtocolOnly. The
+     * transaction's effects are gone, so only the protocol invariants are
+     * re-run, and a failure excludes the claim from the ledger.
+     *
+     * @param result the tec result to record for the fee claim.
+     * @param fee    the fee the transaction specified.
+     *
+     * @return `result` and the fee actually charged when the claim stands;
+     *         tefINTERNAL when the fee could not be charged;
+     *         tefINVARIANT_FAILED when the claim breaks a protocol invariant.
+     */
+    std::pair<TER, XRPAmount>
+    resetToFeeClaim(TER result, XRPAmount fee);
 
     TER
-    consumeSeqProxy(SLE::pointer const& sleAccount);
+    consumeSeqProxy(SLE::Pointer const& sleAccount);
     TER
     payFee();
 
     std::tuple<TER, XRPAmount, bool>
     processPersistentChanges(TER result, XRPAmount fee);
 
-    void trapTransaction(uint256) const;
+    std::tuple<TER, XRPAmount, bool>
+    replayPersistentDeletes(TER result, XRPAmount fee);
+
+    void trapTransaction(UInt256) const;
 
     /**
      * Performs early sanity checks on the account and fee fields.
@@ -538,20 +648,30 @@ private:
     preflightUniversal(PreflightContext const& ctx);
 
     /**
-     * Check transaction-specific invariants only.
-     *
-     * Walks every modified ledger entry via visitInvariantEntry, then
-     * calls finalizeInvariants on the derived transactor.  Returns
-     * tecINVARIANT_FAILED if any transaction invariant is violated.
-     *
-     * @param result  the tentative TER from transaction processing.
-     * @param fee     the fee consumed by the transaction.
-     *
-     * @return the original result if all invariants pass, or
-     *         tecINVARIANT_FAILED otherwise.
+     * Bridges the two-phase TxInvariantCheck interface to this transactor's
+     * visitInvariantEntry/finalizeInvariants hooks.  Declared private (rather
+     * than protected, like the hooks they forward to) so that neither this
+     * transactor nor any subclass can call them directly through a
+     * Transactor& — only through the TxInvariantCheck& that the free
+     * xrpl::checkInvariants runner holds, which is where the two-phase
+     * ordering is enforced.
      */
-    [[nodiscard]] TER
-    checkTransactionInvariants(TER result, XRPAmount fee);
+    void
+    visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) final
+    {
+        visitInvariantEntry(isDelete, before, after);
+    }
+
+    [[nodiscard]] bool
+    finalize(
+        STTx const& tx,
+        TER result,
+        XRPAmount fee,
+        ReadView const& view,
+        beast::Journal const& j) final
+    {
+        return finalizeInvariants(tx, result, fee, view, j);
+    }
 };
 
 inline bool
@@ -569,12 +689,16 @@ preflight0(PreflightContext const& ctx, std::uint32_t flagMask);
 namespace detail {
 
 /**
- * Checks the validity of the transactor signing key.
+ * Checks the validity of the transactor signing keys.
  *
  * Normally called from preflight1 with ctx.tx.
  */
 NotTEC
-preflightCheckSigningKey(STObject const& sigObject, beast::Journal j);
+preflightCheckSigningKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject = false);
 
 /**
  * Checks the special signing key state needed for simulation

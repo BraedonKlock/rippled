@@ -117,7 +117,8 @@ CredentialAccept::doApply()
     {
         JLOG(j_.trace()) << "Credential is expired: " << sleCred->getText();
         // delete expired credentials even if the transaction failed
-        auto const err = credentials::deleteSLE(view(), sleCred, j_);
+        auto const err =
+            credentials::deleteSLE(view(), sleCred, j_, {.eraseMode = EraseMode::Persistent});
         return isTesSuccess(err) ? tecEXPIRED : err;
     }
 
@@ -137,7 +138,7 @@ CredentialAccept::doApply()
 }
 
 void
-CredentialAccept::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+CredentialAccept::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
     // No transaction-specific invariants yet (future work).
 }

@@ -29,12 +29,8 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 
-#include <boost/filesystem/operations.hpp>
 #include <boost/regex/v5/regex.hpp>
 #include <boost/regex/v5/regex_match.hpp>
-#include <boost/system/detail/errc.hpp>
-#include <boost/system/detail/error_code.hpp>
-#include <boost/system/errc.hpp>
 
 #include <xrpl.pb.h>
 
@@ -43,6 +39,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -54,6 +51,7 @@
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -124,7 +122,7 @@ ValidatorList::PublisherListStats::mergeDispositions(PublisherListStats const& s
 
 ValidatorList::MessageWithHash::MessageWithHash(
     std::shared_ptr<Message> const& message,
-    uint256 hash,
+    UInt256 hash,
     std::size_t num)
     : message(message), hash(hash), numVLs(num)
 {
@@ -186,7 +184,7 @@ ValidatorList::load(
             return false;
         }
 
-        auto id = PublicKey(makeSlice(*ret));
+        auto const id = PublicKey(makeSlice(*ret));
         auto status = PublisherStatus::Unavailable;
 
         if (publisherManifests_.revoked(id))
@@ -267,7 +265,7 @@ ValidatorList::load(
         if (*id == localPubKey_ || *id == localSigningKey)
             continue;
 
-        auto ret = keyListings_.insert({*id, listThreshold_});
+        auto const ret = keyListings_.insert({*id, listThreshold_});
         if (!ret.second)
         {
             JLOG(j_.warn()) << "Duplicate node identity: " << match[1];
@@ -288,8 +286,8 @@ ValidatorList::load(
     return true;
 }
 
-boost::filesystem::path
-ValidatorList::getCacheFileName(ValidatorList::scoped_lock const&, PublicKey const& pubKey) const
+std::filesystem::path
+ValidatorList::getCacheFileName(ValidatorList::ScopedLock const&, PublicKey const& pubKey) const
 {
     return dataPath_ / (kFilePrefix + strHex(pubKey));
 }
@@ -338,14 +336,14 @@ ValidatorList::buildFileData(
         case 2: {
             json::Value blobs(json::ValueType::Array);
 
-            auto add = [&blobs,
-                        &outerManifest = pubCollection.rawManifest](PublisherList const& pubList) {
-                auto& blob = blobs.append(json::ValueType::Object);
-                blob[jss::blob] = pubList.rawBlob;
-                blob[jss::signature] = pubList.rawSignature;
-                if (pubList.rawManifest && *pubList.rawManifest != outerManifest)
-                    blob[jss::manifest] = *pubList.rawManifest;
-            };
+            auto const add =
+                [&blobs, &outerManifest = pubCollection.rawManifest](PublisherList const& pubList) {
+                    auto& blob = blobs.append(json::ValueType::Object);
+                    blob[jss::blob] = pubList.rawBlob;
+                    blob[jss::signature] = pubList.rawSignature;
+                    if (pubList.rawManifest && *pubList.rawManifest != outerManifest)
+                        blob[jss::manifest] = *pubList.rawManifest;
+                };
 
             add(pubCollection.current);
             for (auto const& [_, pending] : pubCollection.remaining)
@@ -366,15 +364,15 @@ ValidatorList::buildFileData(
 }
 
 void
-ValidatorList::cacheValidatorFile(ValidatorList::scoped_lock const& lock, PublicKey const& pubKey)
+ValidatorList::cacheValidatorFile(ValidatorList::ScopedLock const& lock, PublicKey const& pubKey)
     const
 {
     if (dataPath_.empty())
         return;
 
-    boost::filesystem::path const filename = getCacheFileName(lock, pubKey);
+    std::filesystem::path const filename = getCacheFileName(lock, pubKey);
 
-    boost::system::error_code ec;
+    std::error_code ec;
 
     json::Value value = buildFileData(strHex(pubKey), publisherLists_.at(pubKey), j_);
     // xrpld should be the only process writing to this file, so
@@ -453,13 +451,6 @@ ValidatorList::parseBlobs(std::uint32_t version, json::Value const& body)
 
 // static
 std::vector<ValidatorBlobInfo>
-ValidatorList::parseBlobs(protocol::TMValidatorList const& body)
-{
-    return {{.blob = body.blob(), .signature = body.signature(), .manifest = {}}};
-}
-
-// static
-std::vector<ValidatorBlobInfo>
 ValidatorList::parseBlobs(protocol::TMValidatorListCollection const& body)
 {
     if (body.blobs_size() > kMaxSupportedBlobs)
@@ -478,7 +469,7 @@ ValidatorList::parseBlobs(protocol::TMValidatorListCollection const& body)
     }
     XRPL_ASSERT(
         result.size() == body.blobs_size(),
-        "xrpl::ValidatorList::parseBlobs(TMValidatorList) : result size "
+        "xrpl::ValidatorList::parseBlobs(TMValidatorListCollection) : result size "
         "match");
     return result;
 }
@@ -505,10 +496,10 @@ splitMessage(
     if (end <= begin)
         return 0;
 
-    auto mid = (begin + end) / 2;
+    auto const mid = (begin + end) / 2;
     // The parts function will do range checking
     // Use two separate calls to ensure deterministic order
-    auto result = splitMessageParts(messages, largeMsg, maxSize, begin, mid);
+    auto const result = splitMessageParts(messages, largeMsg, maxSize, begin, mid);
     return result + splitMessageParts(messages, largeMsg, maxSize, mid, end);
 }
 
@@ -522,29 +513,6 @@ splitMessageParts(
 {
     if (end <= begin)
         return 0;
-    if (end - begin == 1)
-    {
-        protocol::TMValidatorList smallMsg;
-        smallMsg.set_version(1);
-        smallMsg.set_manifest(largeMsg.manifest());
-
-        auto const& blob = largeMsg.blobs(begin);
-        smallMsg.set_blob(blob.blob());
-        smallMsg.set_signature(blob.signature());
-        // This is only possible if "downgrading" a v2 UNL to v1.
-        if (blob.has_manifest())
-            smallMsg.set_manifest(blob.manifest());
-
-        XRPL_ASSERT(
-            Message::totalSize(smallMsg) <= kMaximumMessageSize,
-            "xrpl::splitMessageParts : maximum message size");
-
-        messages.emplace_back(
-            std::make_shared<Message>(smallMsg, protocol::mtVALIDATOR_LIST),
-            sha512Half(smallMsg),
-            1);
-        return messages.back().numVLs;
-    }
 
     std::optional<protocol::TMValidatorListCollection> smallMsg;
     smallMsg.emplace();
@@ -556,11 +524,27 @@ splitMessageParts(
         *smallMsg->add_blobs() = largeMsg.blobs(i);
     }
 
-    if (Message::totalSize(*smallMsg) > maxSize)
+    auto const size = Message::totalSize(*smallMsg);
+
+    // Split until each message fits, but a single blob can't be split any
+    // further, so stop recursing at that point regardless of maxSize.
+    if (size > maxSize && end - begin > 1)
     {
         // free up the message space
         smallMsg.reset();
         return splitMessage(messages, largeMsg, maxSize, begin, end);
+    }
+
+    // An unsplittable blob is still bounded by the protocol limit: peers drop
+    // messages exceeding it on receipt, so don't waste the bandwidth. maxSize
+    // only ever tightens this (it defaults to kMaximumMessageSize), so a blob
+    // reaching here can exceed maxSize but never the protocol limit.
+    if (size > kMaximumMessageSize)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::splitMessageParts : maximum message size exceeded");
+        return 0;
+        // LCOV_EXCL_STOP
     }
 
     messages.emplace_back(
@@ -568,37 +552,6 @@ splitMessageParts(
         sha512Half(*smallMsg),
         smallMsg->blobs_size());
     return messages.back().numVLs;
-}
-
-// Build a v1 protocol message using only the current VL
-std::size_t
-buildValidatorListMessage(
-    std::vector<ValidatorList::MessageWithHash>& messages,
-    std::uint32_t rawVersion,
-    std::string const& rawManifest,
-    ValidatorBlobInfo const& currentBlob,
-    std::size_t maxSize)
-{
-    XRPL_ASSERT(
-        messages.empty(),
-        "xrpl::buildValidatorListMessage(ValidatorBlobInfo) : empty messages "
-        "input");
-    protocol::TMValidatorList msg;
-    auto const manifest = currentBlob.manifest ? *currentBlob.manifest : rawManifest;
-    auto const version = 1;
-    msg.set_manifest(manifest);
-    msg.set_blob(currentBlob.blob);
-    msg.set_signature(currentBlob.signature);
-    // Override the version
-    msg.set_version(version);
-
-    XRPL_ASSERT(
-        Message::totalSize(msg) <= kMaximumMessageSize,
-        "xrpl::buildValidatorListMessage(ValidatorBlobInfo) : maximum "
-        "message size");
-    messages.emplace_back(
-        std::make_shared<Message>(msg, protocol::mtVALIDATOR_LIST), sha512Half(msg), 1);
-    return 1;
 }
 
 // Build a v2 protocol message using all the VLs with sequence larger than the
@@ -652,7 +605,6 @@ buildValidatorListMessage(
 // static
 std::pair<std::size_t, std::size_t>
 ValidatorList::buildValidatorListMessages(
-    std::size_t messageVersion,
     std::uint64_t peerSequence,
     std::size_t maxSequence,
     std::uint32_t rawVersion,
@@ -665,14 +617,12 @@ ValidatorList::buildValidatorListMessages(
         !blobInfos.empty(),
         "xrpl::ValidatorList::buildValidatorListMessages : empty messages "
         "input");
-    auto const& [currentSeq, currentBlob] = *blobInfos.begin();
     auto numVLs = std::accumulate(
         messages.begin(), messages.end(), 0, [](std::size_t total, MessageWithHash const& m) {
             return total + m.numVLs;
         });
-    if (messageVersion == 2 && peerSequence < maxSequence)
+    if (peerSequence < maxSequence)
     {
-        // Version 2
         if (messages.empty())
         {
             numVLs = buildValidatorListMessage(
@@ -680,35 +630,12 @@ ValidatorList::buildValidatorListMessages(
             if (messages.empty())
             {
                 // No message was generated. Create an empty placeholder so we
-                // dont' repeat the work later.
+                // don't repeat the work later.
                 messages.emplace_back();
             }
         }
 
-        // Don't send it next time.
         return {maxSequence, numVLs};
-    }
-    if (messageVersion == 1 && peerSequence < currentSeq)
-    {
-        // Version 1
-        if (messages.empty())
-        {
-            numVLs = buildValidatorListMessage(
-                messages,
-                rawVersion,
-                currentBlob.manifest ? *currentBlob.manifest : rawManifest,
-                currentBlob,
-                maxSize);
-            if (messages.empty())
-            {
-                // No message was generated. Create an empty placeholder so we
-                // dont' repeat the work later.
-                messages.emplace_back();
-            }
-        }
-
-        // Don't send it next time.
-        return {currentSeq, numVLs};
     }
     return {0, 0};
 }
@@ -727,19 +654,8 @@ ValidatorList::sendValidatorList(
     HashRouter& hashRouter,
     beast::Journal j)
 {
-    std::size_t messageVersion = 0;
-    if (peer.supportsFeature(ProtocolFeature::ValidatorList2Propagation))
-    {
-        messageVersion = 2;
-    }
-    else if (peer.supportsFeature(ProtocolFeature::ValidatorListPropagation))
-    {
-        messageVersion = 1;
-    }
-    if (messageVersion == 0u)
-        return;
     auto const [newPeerSequence, numVLs] = buildValidatorListMessages(
-        messageVersion, peerSequence, maxSequence, rawVersion, rawManifest, blobInfos, messages);
+        peerSequence, maxSequence, rawVersion, rawManifest, blobInfos, messages);
     if (newPeerSequence != 0u)
     {
         XRPL_ASSERT(
@@ -759,31 +675,18 @@ ValidatorList::sendValidatorList(
                 sent = true;
             }
         }
-        // The only way sent wil be false is if the messages was too big, and
+        // The only way sent will be false is if the messages was too big, and
         // thus there will only be one entry without a message
         XRPL_ASSERT(
             sent || messages.size() == 1,
             "xrpl::ValidatorList::sendValidatorList : sent or one message");
         if (sent)
         {
-            if (messageVersion > 1)
-            {
-                JLOG(j.debug()) << "Sent " << messages.size()
-                                << " validator list collection(s) containing " << numVLs
-                                << " validator list(s) for " << strHex(publisherKey)
-                                << " with sequence range " << peerSequence << ", "
-                                << newPeerSequence << " to " << peer.fingerprint();
-            }
-            else
-            {
-                XRPL_ASSERT(
-                    numVLs == 1,
-                    "xrpl::ValidatorList::sendValidatorList : one validator "
-                    "list");
-                JLOG(j.debug()) << "Sent validator list for " << strHex(publisherKey)
-                                << " with sequence " << newPeerSequence << " to "
-                                << peer.fingerprint();
-            }
+            JLOG(j.debug()) << "Sent " << messages.size()
+                            << " validator list collection(s) containing " << numVLs
+                            << " validator list(s) for " << strHex(publisherKey)
+                            << " with sequence range " << peerSequence << ", " << newPeerSequence
+                            << " to " << peer.fingerprint();
         }
     }
 }
@@ -826,11 +729,15 @@ ValidatorList::buildBlobInfos(
     blobInfos[current.sequence] = {
         .blob = current.rawBlob,
         .signature = current.rawSignature,
-        .manifest = current.rawManifest};
+        .manifest = current.rawManifest,
+    };
     for (auto const& [sequence, vl] : remaining)
     {
         blobInfos[sequence] = {
-            .blob = vl.rawBlob, .signature = vl.rawSignature, .manifest = vl.rawManifest};
+            .blob = vl.rawBlob,
+            .signature = vl.rawSignature,
+            .manifest = vl.rawManifest,
+        };
     }
 }
 
@@ -849,7 +756,7 @@ ValidatorList::broadcastBlobs(
     PublicKey const& publisherKey,
     ValidatorList::PublisherListCollection const& lists,
     std::size_t maxSequence,
-    uint256 const& hash,
+    UInt256 const& hash,
     Overlay& overlay,
     HashRouter& hashRouter,
     beast::Journal j)
@@ -858,16 +765,9 @@ ValidatorList::broadcastBlobs(
 
     if (toSkip)
     {
-        // We don't know what messages or message versions we're sending
-        // until we examine our peer's properties. Build the message(s) on
-        // demand, but reuse them when possible.
-
-        // This will hold a v1 message with only the current VL if we have
-        // any peers that don't support v2
-        std::vector<ValidatorList::MessageWithHash> messages1;
-        // This will hold v2 messages indexed by the peer's
-        // `publisherListSequence`. For each `publisherListSequence`, we'll
-        // only send the VLs with higher sequences.
+        // Build v2 messages on demand and reuse them when possible. Messages
+        // are indexed by the peer's `publisherListSequence`; for each sequence,
+        // we only send VLs with higher sequences.
         std::map<std::size_t, std::vector<ValidatorList::MessageWithHash>> messages2;
         // If any peers are found that are worth considering, this list will
         // be built to hold info for all of the valid VLs.
@@ -878,7 +778,7 @@ ValidatorList::broadcastBlobs(
             "xrpl::ValidatorList::broadcastBlobs : valid sequence");
         // Can't use overlay.foreach here because we need to modify
         // the peer, and foreach provides a const&
-        for (auto& peer : overlay.getActivePeers())
+        for (auto const& peer : overlay.getActivePeers())
         {
             if (!toSkip->contains(peer->id()))
             {
@@ -887,8 +787,6 @@ ValidatorList::broadcastBlobs(
                 {
                     if (blobInfos.empty())
                         buildBlobInfos(blobInfos, lists);
-                    auto const v2 =
-                        peer->supportsFeature(ProtocolFeature::ValidatorList2Propagation);
                     sendValidatorList(
                         *peer,
                         peerSequence,
@@ -897,11 +795,10 @@ ValidatorList::broadcastBlobs(
                         lists.rawVersion,
                         lists.rawManifest,
                         blobInfos,
-                        v2 ? messages2[peerSequence] : messages1,
+                        messages2[peerSequence],
                         hashRouter,
                         j);
-                    // Even if the peer doesn't support the messages,
-                    // suppress it so it'll be ignored next time.
+                    // Don't send it next time.
                     hashRouter.addSuppressionPeer(hash, peer->id());
                 }
             }
@@ -915,7 +812,7 @@ ValidatorList::applyListsAndBroadcast(
     std::uint32_t version,
     std::vector<ValidatorBlobInfo> const& blobs,
     std::string siteUri,
-    uint256 const& hash,
+    UInt256 const& hash,
     Overlay& overlay,
     HashRouter& hashRouter,
     NetworkOPs& networkOPs)
@@ -976,19 +873,47 @@ ValidatorList::applyLists(
     std::uint32_t version,
     std::vector<ValidatorBlobInfo> const& blobs,
     std::string siteUri,
-    std::optional<uint256> const& hash /* = {} */)
+    std::optional<UInt256> const& hash /* = {} */)
 {
-    if (std::count(std::begin(kSupportedListVersions), std::end(kSupportedListVersions), version) !=
-        1)
+    if (!std::ranges::contains(kSupportedListVersions, version))
         return PublisherListStats{ListDisposition::UnsupportedVersion};
 
+    // The collection manifest is stored, relayed, cached and served even when
+    // every blob carries its own manifest, so it must be checked up front.
+    if (manifest.size() > kMaxManifestBase64)
+    {
+        JLOG(j_.warn()) << "UNL collection manifest exceeds maximum size";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
+    auto const globalManifest = deserializeManifest(base64Decode(manifest));
+    if (!globalManifest)
+    {
+        JLOG(j_.warn()) << "UNL collection manifest cannot be deserialized";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
+    if (!globalManifest->verify())
+    {
+        JLOG(j_.warn()) << "UNL collection manifest has an invalid signature";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
     std::scoped_lock const lock{mutex_};
+
+    if (!publisherLists_.contains(globalManifest->masterKey))
+    {
+        JLOG(j_.warn())
+            << "UNL collection manifest is signed with an unrecognized master public key";
+        return PublisherListStats{ListDisposition::Untrusted};
+    }
 
     PublisherListStats result;
     for (auto const& blobInfo : blobs)
     {
         auto stats = applyList(
             manifest,
+            globalManifest->masterKey,
             blobInfo.manifest,
             blobInfo.blob,
             blobInfo.signature,
@@ -1008,7 +933,6 @@ ValidatorList::applyLists(
         {
             result.mergeDispositions(stats);
         }
-        /////////
     }
 
     // Clean up the collection, because some of the processing may have made it
@@ -1021,7 +945,7 @@ ValidatorList::applyLists(
         auto const& current = pubCollection.current;
         for (auto iter = remaining.begin(); iter != remaining.end();)
         {
-            auto next = std::next(iter);
+            auto const next = std::next(iter);
             XRPL_ASSERT(
                 next == remaining.end() || next->first > iter->first,
                 "xrpl::ValidatorList::applyLists : next is valid");
@@ -1044,6 +968,8 @@ ValidatorList::applyLists(
         // NOLINTEND(bugprone-unchecked-optional-access)
     }
 
+    result.revocations.swap(acceptedRevocations_);
+
     return result;
 }
 
@@ -1052,7 +978,7 @@ ValidatorList::updatePublisherList(
     PublicKey const& pubKey,
     PublisherList const& current,
     std::vector<PublicKey> const& oldList,
-    ValidatorList::scoped_lock const&)
+    ValidatorList::ScopedLock const&)
 {
     // Update keyListings_ for added and removed keys
     std::vector<PublicKey> const& publisherList = current.list;
@@ -1065,6 +991,8 @@ ValidatorList::updatePublisherList(
         {
             // Increment list count for added keys
             ++keyListings_[*iNew];
+            // Key is now listed: free its untrusted slot if it had one.
+            validatorManifests_.promoteToTrusted(*iNew);
             ++iNew;
         }
         else if (iNew == publisherList.end() || (iOld != oldList.end() && *iOld < *iNew))
@@ -1103,7 +1031,8 @@ ValidatorList::updatePublisherList(
             continue;
         }
 
-        if (auto const r = validatorManifests_.applyManifest(std::move(*m));
+        if (auto const r = validatorManifests_.applyManifest(
+                std::move(*m), ManifestRateLimitCapPolicy::Uncapped);
             r == ManifestDisposition::Invalid)
         {
             JLOG(j_.warn()) << "List for " << strHex(pubKey)
@@ -1115,22 +1044,38 @@ ValidatorList::updatePublisherList(
 ValidatorList::PublisherListStats
 ValidatorList::applyList(
     std::string const& globalManifest,
+    PublicKey const& globalMasterKey,
     std::optional<std::string> const& localManifest,
     std::string const& blob,
     std::string const& signature,
     std::uint32_t version,
     std::string siteUri,
-    std::optional<uint256> const& hash,
-    ValidatorList::scoped_lock const& lock)
+    std::optional<UInt256> const& hash,
+    ValidatorList::ScopedLock const& lock)
 {
     using namespace std::string_literals;
 
     json::Value list;
     auto const& manifest = localManifest ? *localManifest : globalManifest;
+    // Reject an oversized manifest before decoding it, so we do not allocate
+    // memory for an input that cannot be a valid manifest. deserializeManifest
+    // also enforces the decoded-byte limit, but checking here avoids the
+    // base64 decode entirely.
+    if (manifest.size() > kMaxManifestBase64)
+    {
+        JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
     auto m = deserializeManifest(base64Decode(manifest));
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
+    if (m->masterKey != globalMasterKey)
+    {
+        JLOG(j_.warn()) << "UNL manifest master key does not match the collection manifest";
         return PublisherListStats{ListDisposition::Invalid};
     }
 
@@ -1204,7 +1149,6 @@ ValidatorList::applyList(
         publisher = std::move(pubCollection.remaining[sequence]);
         // Remove the entry in "remaining"
         pubCollection.remaining.erase(sequence);
-        // Done
         XRPL_ASSERT(
             publisher.sequence == sequence,
             "xrpl::ValidatorList::applyList : publisher sequence match");
@@ -1283,8 +1227,7 @@ std::vector<std::string>
 ValidatorList::loadLists()
 {
     using namespace std::string_literals;
-    using namespace boost::filesystem;
-    using namespace boost::system::errc;
+    using namespace std::filesystem;
 
     std::scoped_lock const lock{mutex_};
 
@@ -1292,12 +1235,12 @@ ValidatorList::loadLists()
     sites.reserve(publisherLists_.size());
     for (auto const& [pubKey, publisherCollection] : publisherLists_)
     {
-        boost::system::error_code ec;
+        std::error_code ec;
 
         if (publisherCollection.status == PublisherStatus::Available)
             continue;
 
-        boost::filesystem::path const filename = getCacheFileName(lock, pubKey);
+        std::filesystem::path const filename = getCacheFileName(lock, pubKey);
 
         auto const fullPath{canonical(filename, ec)};
         if (ec)
@@ -1308,12 +1251,12 @@ ValidatorList::loadLists()
         {
             // Treat an empty file as a missing file, because
             // nobody else is going to write it.
-            ec = make_error_code(no_such_file_or_directory);
+            ec = make_error_code(std::errc::no_such_file_or_directory);
         }
         if (ec)
             continue;
 
-        std::string const prefix = [&fullPath]() {
+        std::string const prefix = [&fullPath] {
 #if _MSC_VER  // MSVC: Windows paths need a leading / added
             {
                 return fullPath.root_path() == "/"s ? "file://" : "file:///";
@@ -1336,7 +1279,7 @@ ValidatorList::loadLists()
 // contain the default-constructed public keys
 std::pair<ListDisposition, std::optional<PublicKey>>
 ValidatorList::verify(
-    ValidatorList::scoped_lock const& lock,
+    ValidatorList::ScopedLock const& lock,
     json::Value& list,
     Manifest manifest,
     std::string const& blob,
@@ -1347,15 +1290,24 @@ ValidatorList::verify(
 
     PublicKey masterPubKey = manifest.masterKey;
     auto const revoked = manifest.revoked();
+    // Copied before applyManifest() takes the manifest, to return it if accepted
+    std::string revocation = revoked ? manifest.serialized : std::string{};
 
-    auto const result = publisherManifests_.applyManifest(std::move(manifest));
+    // Publisher keys are configured/trusted (checked above), so bypass the
+    // untrusted cap.
+    auto const result = publisherManifests_.applyManifest(
+        std::move(manifest), ManifestRateLimitCapPolicy::Uncapped);
 
     if (revoked && result == ManifestDisposition::Accepted)
     {
         removePublisherList(lock, masterPubKey, PublisherStatus::Revoked);
         // If the manifest is revoked, no future list is valid either
         publisherLists_[masterPubKey].remaining.clear();
+        acceptedRevocations_.push_back(std::move(revocation));
     }
+
+    if (publisherManifests_.revoked(masterPubKey))
+        return {ListDisposition::Untrusted, masterPubKey};
 
     auto const signingKey = publisherManifests_.getSigningKey(masterPubKey);
 
@@ -1436,7 +1388,7 @@ ValidatorList::listed(PublicKey const& identity) const
 }
 
 bool
-ValidatorList::trusted(ValidatorList::shared_lock const&, PublicKey const& identity) const
+ValidatorList::trusted(ValidatorList::SharedLock const&, PublicKey const& identity) const
 {
     auto const pubKey = validatorManifests_.getMasterKey(identity);
     return trustedMasterKeys_.contains(pubKey);
@@ -1461,7 +1413,7 @@ ValidatorList::getListedKey(PublicKey const& identity) const
 }
 
 std::optional<PublicKey>
-ValidatorList::getTrustedKey(ValidatorList::shared_lock const&, PublicKey const& identity) const
+ValidatorList::getTrustedKey(ValidatorList::SharedLock const&, PublicKey const& identity) const
 {
     auto pubKey = validatorManifests_.getMasterKey(identity);
     if (trustedMasterKeys_.contains(pubKey))
@@ -1481,8 +1433,15 @@ bool
 ValidatorList::trustedPublisher(PublicKey const& identity) const
 {
     std::shared_lock const readLock{mutex_};
-    return (identity.size() != 0u) && publisherLists_.contains(identity) &&
+    return publisherLists_.contains(identity) &&
         publisherLists_.at(identity).status < PublisherStatus::Revoked;
+}
+
+bool
+ValidatorList::isConfiguredPublisher(PublicKey const& identity) const
+{
+    std::shared_lock const readLock{mutex_};
+    return publisherLists_.contains(identity);
 }
 
 std::optional<PublicKey>
@@ -1494,7 +1453,7 @@ ValidatorList::localPublicKey() const
 
 bool
 ValidatorList::removePublisherList(
-    ValidatorList::scoped_lock const&,
+    ValidatorList::ScopedLock const&,
     PublicKey const& publisherKey,
     PublisherStatus reason)
 {
@@ -1530,7 +1489,7 @@ ValidatorList::removePublisherList(
 }
 
 std::size_t
-ValidatorList::count(ValidatorList::shared_lock const&) const
+ValidatorList::count(ValidatorList::SharedLock const&) const
 {
     return publisherLists_.size() + static_cast<size_t>(!localPublisherList_.list.empty());
 }
@@ -1543,7 +1502,7 @@ ValidatorList::count() const
 }
 
 std::optional<TimeKeeper::time_point>
-ValidatorList::expires(ValidatorList::shared_lock const&) const
+ValidatorList::expires(ValidatorList::SharedLock const&) const
 {
     std::optional<TimeKeeper::time_point> res{};
     for (auto const& [_, collection] : publisherLists_)
@@ -1584,7 +1543,7 @@ ValidatorList::expires(ValidatorList::shared_lock const&) const
         PublisherList const collection = localPublisherList_;
         // Unfetched
         auto const& current = collection;
-        auto chainedExpiration = current.validUntil;
+        auto const chainedExpiration = current.validUntil;
 
         // Earliest
         if (!res || chainedExpiration < *res)
@@ -1660,7 +1619,7 @@ ValidatorList::getJson() const
         curr[jss::pubkey_publisher] = strHex(publicKey);
         curr[jss::available] = pubCollection.status == PublisherStatus::Available;
 
-        auto appendList = [](PublisherList const& publisherList, json::Value& target) {
+        auto const appendList = [](PublisherList const& publisherList, json::Value& target) {
             target[jss::uri] = publisherList.siteUri;
             if (publisherList.validUntil != TimeKeeper::time_point{})
             {
@@ -1711,7 +1670,7 @@ ValidatorList::getJson() const
     // signing keys
     json::Value& jSigningKeys = (res[jss::signing_keys] = json::ValueType::Object);
     validatorManifests_.forEachManifest([&jSigningKeys, this](Manifest const& manifest) {
-        auto it = keyListings_.find(manifest.masterKey);
+        auto const it = keyListings_.find(manifest.masterKey);
         if (it != keyListings_.end() && manifest.signingKey)
         {
             jSigningKeys[toBase58(TokenType::NodePublic, manifest.masterKey)] =
@@ -1749,7 +1708,7 @@ ValidatorList::forEachAvailable(
         std::map<std::size_t, ValidatorBlobInfo> const& blobInfos,
         PublicKey const& pubKey,
         std::size_t maxSequence,
-        uint256 const& hash)> func) const
+        UInt256 const& hash)> func) const
 {
     std::shared_lock const readLock{mutex_};
 
@@ -1759,7 +1718,7 @@ ValidatorList::forEachAvailable(
             continue;
         XRPL_ASSERT(
             plCollection.maxSequence.value_or(0) != 0,
-            "xrpl::ValidatorList::for_each_available : nonzero maxSequence");
+            "xrpl::ValidatorList::forEachAvailable : nonzero maxSequence");
         func(
             plCollection.rawManifest,
             plCollection.rawVersion,
@@ -1785,7 +1744,7 @@ ValidatorList::getAvailable(
         return {};
     }
 
-    auto id = PublicKey(makeSlice(*keyBlob));
+    auto const id = PublicKey(makeSlice(*keyBlob));
 
     auto const iter = publisherLists_.find(id);
 
@@ -1891,8 +1850,8 @@ ValidatorList::calculateQuorum(
 
 TrustChanges
 ValidatorList::updateTrusted(
-    hash_set<NodeID> const& seenValidators,
-    NetClock::time_point closeTime,
+    HashSet<NodeID> const& seenValidators,
+    NetClock::TimePoint closeTime,
     NetworkOPs& ops,
     Overlay& overlay,
     HashRouter& hashRouter)
@@ -1901,177 +1860,218 @@ ValidatorList::updateTrusted(
     if (timeKeeper_.now() > closeTime + 30s)
         closeTime = timeKeeper_.now();
 
-    std::scoped_lock const lock{mutex_};
-
-    // Rotate pending and remove expired published lists
-    bool good = true;
-    // localPublisherList is not processed here. This is because the
-    // Validators specified in the local config file do not expire nor do
-    // they have a "remaining" section of PublisherList.
-    for (auto& [pubKey, collection] : publisherLists_)
+    // Rotated lists are broadcast after mutex_ is released, because
+    // broadcastBlobs locks the overlay to enumerate peers, and no other
+    // subsystem's lock may be acquired while mutex_ is held.
+    struct DeferredBroadcast
     {
-        {
-            auto& remaining = collection.remaining;
-            auto const firstIter = remaining.begin();
-            auto iter = firstIter;
-            if (iter != remaining.end() && iter->second.validFrom <= closeTime)
-            {
-                // Find the LAST candidate that is ready to go live.
-                for (auto next = std::next(iter);
-                     next != remaining.end() && next->second.validFrom <= closeTime;
-                     ++iter, ++next)
-                {
-                    XRPL_ASSERT(
-                        std::next(iter) == next,
-                        "xrpl::ValidatorList::updateTrusted : sequential "
-                        "remaining");
-                }
-                XRPL_ASSERT(
-                    iter != remaining.end(),
-                    "xrpl::ValidatorList::updateTrusted : non-end of "
-                    "remaining");
-
-                // Rotate the pending list in to current
-                auto sequence = iter->first;
-                auto& candidate = iter->second;
-                auto& current = collection.current;
-                XRPL_ASSERT(
-                    candidate.validFrom <= closeTime,
-                    "xrpl::ValidatorList::updateTrusted : maximum time");
-
-                auto const oldList = current.list;
-                current = std::move(candidate);
-                if (collection.status != PublisherStatus::Available)
-                    collection.status = PublisherStatus::Available;
-                XRPL_ASSERT(
-                    current.sequence == sequence,
-                    "xrpl::ValidatorList::updateTrusted : sequence match");
-                // If the list is expired, remove the validators so they don't
-                // get processed in. The expiration check below will do the rest
-                // of the work
-                if (current.validUntil <= closeTime)
-                    current.list.clear();
-
-                updatePublisherList(pubKey, current, oldList, lock);
-
-                // Only broadcast the current, which will consequently only
-                // send to peers that don't understand v2, or which are
-                // unknown (unlikely). Those that do understand v2 should
-                // already have this list and are in the process of
-                // switching themselves.
-                broadcastBlobs(pubKey, collection, sequence, current.hash, overlay, hashRouter, j_);
-
-                // Erase any candidates that we skipped over, plus this one
-                remaining.erase(firstIter, std::next(iter));
-            }
-        }
-        // Remove if expired
-        // ValidatorLists specified in the local config file never expire.
-        // Hence, the below steps are not relevant for localPublisherList
-        if (collection.status == PublisherStatus::Available &&
-            collection.current.validUntil <= closeTime)
-        {
-            removePublisherList(lock, pubKey, PublisherStatus::Expired);
-            ops.setUNLBlocked();
-        }
-        if (collection.status != PublisherStatus::Available)
-            good = false;
-    }
-    if (good)
-        ops.clearUNLBlocked();
+        PublicKey publisherKey;
+        PublisherListCollection lists;
+        std::size_t maxSequence;
+        UInt256 hash;
+    };
+    std::vector<DeferredBroadcast> broadcasts;
 
     TrustChanges trustChanges;
 
-    auto it = trustedMasterKeys_.cbegin();
-    while (it != trustedMasterKeys_.cend())
     {
-        auto const kit = keyListings_.find(*it);
-        if (kit == keyListings_.end() ||     //
-            kit->second < listThreshold_ ||  //
-            validatorManifests_.revoked(*it))
+        std::scoped_lock const lock{mutex_};
+
+        // Rotate pending and remove expired published lists
+        bool good = true;
+        // localPublisherList is not processed here. This is because the
+        // Validators specified in the local config file do not expire nor do
+        // they have a "remaining" section of PublisherList.
+        for (auto& [pubKey, collection] : publisherLists_)
         {
-            trustChanges.removed.insert(calcNodeID(*it));
-            it = trustedMasterKeys_.erase(it);
+            {
+                auto& remaining = collection.remaining;
+                auto const firstIter = remaining.begin();
+                auto iter = firstIter;
+                if (iter != remaining.end() && iter->second.validFrom <= closeTime)
+                {
+                    // Find the LAST candidate that is ready to go live.
+                    for (auto next = std::next(iter);
+                         next != remaining.end() && next->second.validFrom <= closeTime;
+                         ++iter, ++next)
+                    {
+                        XRPL_ASSERT(
+                            std::next(iter) == next,
+                            "xrpl::ValidatorList::updateTrusted : sequential "
+                            "remaining");
+                    }
+                    XRPL_ASSERT(
+                        iter != remaining.end(),
+                        "xrpl::ValidatorList::updateTrusted : non-end of "
+                        "remaining");
+
+                    // Rotate the pending list in to current
+                    auto const sequence = iter->first;
+                    auto& candidate = iter->second;
+                    auto& current = collection.current;
+                    XRPL_ASSERT(
+                        candidate.validFrom <= closeTime,
+                        "xrpl::ValidatorList::updateTrusted : maximum time");
+
+                    auto const oldList = current.list;
+                    current = std::move(candidate);
+                    if (collection.status != PublisherStatus::Available)
+                        collection.status = PublisherStatus::Available;
+                    XRPL_ASSERT(
+                        current.sequence == sequence,
+                        "xrpl::ValidatorList::updateTrusted : sequence match");
+                    // If the list is expired, remove the validators so they
+                    // don't get processed in. The expiration check below will
+                    // do the rest of the work
+                    if (current.validUntil <= closeTime)
+                        current.list.clear();
+
+                    updatePublisherList(pubKey, current, oldList, lock);
+
+                    // Erase any candidates that we skipped over, plus this one
+                    remaining.erase(firstIter, std::next(iter));
+
+                    // Only broadcast the current, which will consequently only
+                    // send to peers that don't understand v2, or which are
+                    // unknown (unlikely). Those that do understand v2 should
+                    // already have this list and are in the process of
+                    // switching themselves. Snapshot what the broadcast needs,
+                    // since it happens after mutex_ is released.
+                    broadcasts.push_back({
+                        .publisherKey = pubKey,
+                        .lists = collection,
+                        .maxSequence = sequence,
+                        .hash = current.hash,
+                    });
+                }
+            }
+            // Remove if expired
+            // ValidatorLists specified in the local config file never expire.
+            // Hence, the below steps are not relevant for localPublisherList
+            if (collection.status == PublisherStatus::Available &&
+                collection.current.validUntil <= closeTime)
+            {
+                removePublisherList(lock, pubKey, PublisherStatus::Expired);
+                ops.setUNLBlocked();
+            }
+            if (collection.status != PublisherStatus::Available)
+                good = false;
         }
-        else
+        if (good)
+            ops.clearUNLBlocked();
+
+        // The next trusted NodeIDs, copied from trustedNodeIDs_ on the first change this round
+        std::shared_ptr<HashSet<NodeID>> nodeIDs;
+        auto const changingNodeIDs = [&] -> HashSet<NodeID>& {
+            if (!nodeIDs)
+                nodeIDs = std::make_shared<HashSet<NodeID>>(*trustedNodeIDs_);
+            return *nodeIDs;
+        };
+
+        auto it = trustedMasterKeys_.cbegin();
+        while (it != trustedMasterKeys_.cend())
         {
-            XRPL_ASSERT(
-                kit->second >= listThreshold_,
-                "xrpl::ValidatorList::updateTrusted : count meets threshold");
-            ++it;
+            auto const kit = keyListings_.find(*it);
+            if (kit == keyListings_.end() ||     //
+                kit->second < listThreshold_ ||  //
+                validatorManifests_.revoked(*it))
+            {
+                auto const nodeID = calcNodeID(*it);
+                trustChanges.removed.insert(nodeID);
+                changingNodeIDs().erase(nodeID);
+                it = trustedMasterKeys_.erase(it);
+            }
+            else
+            {
+                XRPL_ASSERT(
+                    kit->second >= listThreshold_,
+                    "xrpl::ValidatorList::updateTrusted : count meets threshold");
+                ++it;
+            }
+        }
+
+        for (auto const& val : keyListings_)
+        {
+            if (val.second >= listThreshold_ && !validatorManifests_.revoked(val.first) &&
+                trustedMasterKeys_.emplace(val.first).second)
+            {
+                auto const nodeID = calcNodeID(val.first);
+                trustChanges.added.insert(nodeID);
+                changingNodeIDs().insert(nodeID);
+            }
+        }
+
+        if (nodeIDs)
+            trustedNodeIDs_ = std::move(nodeIDs);
+
+        JLOG(j_.debug()) << trustedMasterKeys_.size() << " of " << keyListings_.size()
+                         << " listed validators eligible for inclusion in the trusted set";
+
+        auto const unlSize = trustedMasterKeys_.size();
+        auto effectiveUnlSize = unlSize;
+        auto seenSize = seenValidators.size();
+        if (!negativeUNL_.empty())
+        {
+            effectiveUnlSize -= std::ranges::count_if(
+                trustedMasterKeys_,
+                [this](PublicKey const& masterKey) { return negativeUNL_.contains(masterKey); });
+            HashSet<NodeID> negUnlNodeIDs;
+            for (auto const& masterKey : negativeUNL_)
+            {
+                negUnlNodeIDs.emplace(calcNodeID(masterKey));
+            }
+            seenSize -= std::ranges::count_if(seenValidators, [&negUnlNodeIDs](NodeID const& nid) {
+                return negUnlNodeIDs.contains(nid);
+            });
+        }
+        quorum_ = calculateQuorum(unlSize, effectiveUnlSize, seenSize);
+
+        JLOG(j_.debug()) << "Using quorum of " << quorum_ << " for new set of " << unlSize
+                         << " trusted validators (" << trustChanges.added.size() << " added, "
+                         << trustChanges.removed.size() << " removed)";
+
+        if (unlSize < quorum_)
+        {
+            JLOG(j_.warn()) << "New quorum of " << quorum_
+                            << " exceeds the number of trusted validators (" << unlSize << ")";
+        }
+
+        if ((!publisherLists_.empty() || !localPublisherList_.list.empty()) && unlSize == 0)
+        {
+            // No validators. Lock down.
+            ops.setUNLBlocked();
         }
     }
 
-    for (auto const& val : keyListings_)
+    for (auto const& broadcast : broadcasts)
     {
-        if (val.second >= listThreshold_ && !validatorManifests_.revoked(val.first) &&
-            trustedMasterKeys_.emplace(val.first).second)
-            trustChanges.added.insert(calcNodeID(val.first));
-    }
-
-    // If there were any changes, we need to update the ephemeral signing
-    // keys:
-    if (!trustChanges.added.empty() || !trustChanges.removed.empty())
-    {
-        trustedSigningKeys_.clear();
-
-        // trustedMasterKeys_ contain non-revoked manifests only. Hence the
-        // manifests must contain a valid signingKey
-        for (auto const& k : trustedMasterKeys_)
-        {
-            std::optional<PublicKey> const signingKey = validatorManifests_.getSigningKey(k);
-            XRPL_ASSERT(signingKey, "xrpl::ValidatorList::updateTrusted : found signing key");
-            trustedSigningKeys_.insert(
-                *signingKey);  // NOLINT(bugprone-unchecked-optional-access) assert above
-        }
-    }
-
-    JLOG(j_.debug()) << trustedMasterKeys_.size() << "  of " << keyListings_.size()
-                     << " listed validators eligible for inclusion in the trusted set";
-
-    auto const unlSize = trustedMasterKeys_.size();
-    auto effectiveUnlSize = unlSize;
-    auto seenSize = seenValidators.size();
-    if (!negativeUNL_.empty())
-    {
-        for (auto const& k : trustedMasterKeys_)
-        {
-            if (negativeUNL_.contains(k))
-                --effectiveUnlSize;
-        }
-        hash_set<NodeID> negUnlNodeIDs;
-        for (auto const& k : negativeUNL_)
-        {
-            negUnlNodeIDs.emplace(calcNodeID(k));
-        }
-        for (auto const& nid : seenValidators)
-        {
-            if (negUnlNodeIDs.contains(nid))
-                --seenSize;
-        }
-    }
-    quorum_ = calculateQuorum(unlSize, effectiveUnlSize, seenSize);
-
-    JLOG(j_.debug()) << "Using quorum of " << quorum_ << " for new set of " << unlSize
-                     << " trusted validators (" << trustChanges.added.size() << " added, "
-                     << trustChanges.removed.size() << " removed)";
-
-    if (unlSize < quorum_)
-    {
-        JLOG(j_.warn()) << "New quorum of " << quorum_
-                        << " exceeds the number of trusted validators (" << unlSize << ")";
-    }
-
-    if ((!publisherLists_.empty() || !localPublisherList_.list.empty()) && unlSize == 0)
-    {
-        // No validators. Lock down.
-        ops.setUNLBlocked();
+        broadcastBlobs(
+            broadcast.publisherKey,
+            broadcast.lists,
+            broadcast.maxSequence,
+            broadcast.hash,
+            overlay,
+            hashRouter,
+            j_);
     }
 
     return trustChanges;
 }
 
-hash_set<PublicKey>
+ValidatorList::QuorumKeys
+ValidatorList::getQuorumKeys() const
+{
+    std::shared_ptr<HashSet<NodeID> const> nodeIDs;
+    std::size_t quorum = 0;
+    {
+        SharedLock const readLock{mutex_};
+        nodeIDs = trustedNodeIDs_;
+        quorum = quorum_;
+    }
+    return {quorum, *nodeIDs};
+}
+
+HashSet<PublicKey>
 ValidatorList::getTrustedMasterKeys() const
 {
     std::shared_lock const readLock{mutex_};
@@ -2085,7 +2085,7 @@ ValidatorList::getListThreshold() const
     return listThreshold_;
 }
 
-hash_set<PublicKey>
+HashSet<PublicKey>
 ValidatorList::getNegativeUNL() const
 {
     std::shared_lock const readLock{mutex_};
@@ -2093,7 +2093,7 @@ ValidatorList::getNegativeUNL() const
 }
 
 void
-ValidatorList::setNegativeUNL(hash_set<PublicKey> const& negUnl)
+ValidatorList::setNegativeUNL(HashSet<PublicKey> const& negUnl)
 {
     std::scoped_lock const lock{mutex_};
     negativeUNL_ = negUnl;

@@ -88,7 +88,7 @@ Config::makeConfig(
         config.maxPeers = std::max<std::size_t>(config.maxPeers, tuning::kMinOutCount);
         config.outPeers = config.calcOutPeers();
 
-        // Calculate the number of outbound peers we want. If we dont want
+        // Calculate the number of outbound peers we want. If we don't want
         // or can't accept incoming, this will simply be equal to maxPeers.
         if (!config.wantIncoming)
             config.outPeers = config.maxPeers;
@@ -107,8 +107,12 @@ Config::makeConfig(
     else
     {
         config.outPeers = *limits.outPeers;
-        config.inPeers = *limits.inPeers;
-        config.maxPeers = 0;
+
+        // Inbound slots only exist if we accept incoming connections, and
+        // `maxPeers` is the total across both directions. The legacy branch
+        // above upholds the same two invariants.
+        config.inPeers = config.wantIncoming ? *limits.inPeers : 0;
+        config.maxPeers = config.inPeers + config.outPeers;
     }
 
     // This will cause servers configured as validators to request that

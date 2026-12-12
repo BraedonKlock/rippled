@@ -99,7 +99,7 @@ public:
      * @return The result of the operation.
      */
     virtual Status
-    fetch(uint256 const& hash, std::shared_ptr<NodeObject>* pObject) = 0;
+    fetch(UInt256 const& hash, std::shared_ptr<NodeObject>* pObject) = 0;
 
     /**
      * Store a single object.
@@ -127,7 +127,7 @@ public:
      * This is usually called during import.
      * @note This routine will not be called concurrently with itself
      *       or other methods.
-     * @see import
+     * @see Database::importDatabase
      */
     virtual void
     forEach(std::function<void(std::shared_ptr<NodeObject>)> f) = 0;

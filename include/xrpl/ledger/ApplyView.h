@@ -1,3 +1,4 @@
+// cspell:words preflighted
 #pragma once
 
 #include <xrpl/basics/base_uint.h>
@@ -14,6 +15,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STVector256.h>
+#include <xrpl/protocol/TxMeta.h>
 
 #include <cstdint>
 #include <functional>
@@ -43,8 +45,23 @@ enum ApplyFlags : std::uint32_t {
 
     // Transaction shouldn't be applied
     // Signatures shouldn't be checked
-    TapDryRun = 0x1000
+    TapDryRun = 0x1000,
+
+    // Transaction is being preflighted as the payload of a
+    // TransactionProposalCreate. Its signatures are collected on-ledger
+    // afterward, so signature-presence checks (e.g. Batch signer matching)
+    // are skipped at proposal-creation time (On-Chain Cosigner spec
+    // §5.3.1.2).
+    TapProposal = 0x2000,
 };
+
+/**
+ * Whether an erase must survive a `tec` reset of the transaction.
+ *
+ * A persistent erase removes an entry that is invalid regardless of the
+ * transaction's outcome, such as an unfunded offer or an expired credential.
+ */
+enum class EraseMode : bool { Normal, Persistent };
 
 constexpr ApplyFlags
 operator|(ApplyFlags const& lhs, ApplyFlags const& rhs)
@@ -66,6 +83,25 @@ operator&(ApplyFlags const& lhs, ApplyFlags const& rhs)
 }
 
 static_assert((TapFailHard & TapRetry) == TapNone, "ApplyFlags operator &");
+
+/**
+ * What applying a transaction to the base view left behind.
+ */
+struct [[nodiscard]] ApplyOutcome
+{
+    /**
+     * The metadata recorded for the transaction. It is built only on a
+     * closed ledger or in a dry run, so it is empty on an open ledger.
+     */
+    std::optional<TxMeta> metadata;
+
+    /**
+     * True when nothing was written because the serialized metadata is
+     * larger than a transaction entry can hold. The caller decides what
+     * to record instead.
+     */
+    bool metaDataTooLarge = false;
+};
 static_assert((TapRetry & TapFailHard) == TapNone, "ApplyFlags operator &");
 
 constexpr ApplyFlags
@@ -140,8 +176,8 @@ private:
     dirAdd(
         bool preserveOrder,
         Keylet const& directory,
-        uint256 const& key,
-        std::function<void(SLE::ref)> const& describe);
+        UInt256 const& key,
+        std::function<void(SLE::Ref)> const& describe);
 
 public:
     ApplyView() = default;
@@ -173,7 +209,7 @@ public:
      *
      * @return `nullptr` if the key is not present
      */
-    virtual SLE::pointer
+    virtual SLE::Pointer
     peek(Keylet const& k) = 0;
 
     /**
@@ -189,7 +225,23 @@ public:
      *     The key is no longer associated with the SLE.
      */
     virtual void
-    erase(SLE::ref sle) = 0;
+    erase(SLE::Ref sle) = 0;
+
+    /**
+     * Remove a peeked SLE and record its key as a persistent delete.
+     *
+     * Requirements and effects are the same as for erase(). In addition, the
+     * key is kept when this view is applied to its parent, and is dropped when
+     * this view is discarded. With fixCleanup3_6_0, the transactor can erase
+     * the recorded entries again after a `tec` reset. That cleanup is
+     * best-effort: it handles only some entry types and erases at most
+     * kMaxPersistentDeletes entries. Do not depend on it. Erase an entry with
+     * this mode only if the erase does not depend on the transaction.
+     *
+     * @param sle The peeked entry to erase.
+     */
+    virtual void
+    erasePersistent(SLE::Ref sle) = 0;
 
     /**
      * Insert a new state SLE
@@ -211,7 +263,7 @@ public:
      * @note The key is taken from the SLE
      */
     virtual void
-    insert(SLE::ref sle) = 0;
+    insert(SLE::Ref sle) = 0;
 
     /**
      * Indicate changes to a peeked SLE
@@ -231,7 +283,7 @@ public:
      */
     /** @{ */
     virtual void
-    update(SLE::ref sle) = 0;
+    update(SLE::Ref sle) = 0;
 
     //--------------------------------------------------------------------------
 
@@ -244,7 +296,7 @@ public:
         STAmount const& amount,
         STAmount const& preCreditBalance)
     {
-        XRPL_ASSERT(amount.holds<Issue>(), "creditHookIOU: amount is for Issue");
+        XRPL_ASSERT(amount.holds<Issue>(), "xrpl::ApplyView::creditHookIOU : amount is for Issue");
     }
 
     virtual void
@@ -255,7 +307,8 @@ public:
         std::uint64_t preCreditBalanceHolder,
         std::int64_t preCreditBalanceIssuer)
     {
-        XRPL_ASSERT(amount.holds<MPTIssue>(), "creditHookMPT: amount is for MPTIssue");
+        XRPL_ASSERT(
+            amount.holds<MPTIssue>(), "xrpl::ApplyView::creditHookMPT : amount is for MPTIssue");
     }
 
     /**
@@ -326,7 +379,7 @@ public:
     dirAppend(
         Keylet const& directory,
         Keylet const& key,
-        std::function<void(SLE::ref)> const& describe)
+        std::function<void(SLE::Ref)> const& describe)
     {
         if (key.type != ltOFFER)
         {
@@ -365,8 +418,8 @@ public:
     std::optional<std::uint64_t>
     dirInsert(
         Keylet const& directory,
-        uint256 const& key,
-        std::function<void(SLE::ref)> const& describe)
+        UInt256 const& key,
+        std::function<void(SLE::Ref)> const& describe)
     {
         return dirAdd(false, directory, key, describe);
     }
@@ -375,7 +428,7 @@ public:
     dirInsert(
         Keylet const& directory,
         Keylet const& key,
-        std::function<void(SLE::ref)> const& describe)
+        std::function<void(SLE::Ref)> const& describe)
     {
         return dirAdd(false, directory, key.key, describe);
     }
@@ -399,7 +452,7 @@ public:
      */
     /** @{ */
     bool
-    dirRemove(Keylet const& directory, std::uint64_t page, uint256 const& key, bool keepRoot);
+    dirRemove(Keylet const& directory, std::uint64_t page, UInt256 const& key, bool keepRoot);
 
     bool
     dirRemove(Keylet const& directory, std::uint64_t page, Keylet const& key, bool keepRoot)
@@ -412,7 +465,7 @@ public:
      * Remove the specified directory, invoking the callback for every node.
      */
     bool
-    dirDelete(Keylet const& directory, std::function<void(uint256 const&)> const&);
+    dirDelete(Keylet const& directory, std::function<void(UInt256 const&)> const&);
 
     /**
      * Remove the specified directory, if it is empty.
@@ -459,31 +512,31 @@ std::uint64_t
 createRoot(
     ApplyView& view,
     Keylet const& directory,
-    uint256 const& key,
-    std::function<void(SLE::ref)> const& describe);
+    UInt256 const& key,
+    std::function<void(SLE::Ref)> const& describe);
 
 auto
-findPreviousPage(ApplyView& view, Keylet const& directory, SLE::ref start);
+findPreviousPage(ApplyView& view, Keylet const& directory, SLE::Ref start);
 
 std::uint64_t
 insertKey(
     ApplyView& view,
-    SLE::ref node,
+    SLE::Ref node,
     std::uint64_t page,
     bool preserveOrder,
     STVector256& indexes,
-    uint256 const& key);
+    UInt256 const& key);
 
 std::optional<std::uint64_t>
 insertPage(
     ApplyView& view,
     std::uint64_t page,
-    SLE::pointer node,
+    SLE::Pointer node,
     std::uint64_t nextPage,
-    SLE::ref next,
-    uint256 const& key,
+    SLE::Ref next,
+    UInt256 const& key,
     Keylet const& directory,
-    std::function<void(SLE::ref)> const& describe);
+    std::function<void(SLE::Ref)> const& describe);
 
 }  // namespace directory
 }  // namespace xrpl

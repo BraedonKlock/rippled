@@ -7,12 +7,16 @@
 
 using namespace xrpl;
 
+namespace {
+
 struct Tag1
 {
 };
 struct Tag2
 {
 };
+
+}  // namespace
 
 // Static checks that types are not interoperable
 
@@ -105,7 +109,7 @@ static_assert(
 
 using TagInt = TaggedInteger<std::int32_t, Tag1>;
 
-TEST(tagged_integer, comparison_operators)
+TEST(TaggedInteger, comparison_operators)
 {
     TagInt const zero(0);
     TagInt const one(1);
@@ -131,7 +135,7 @@ TEST(tagged_integer, comparison_operators)
     EXPECT_FALSE(one <= zero);
 }
 
-TEST(tagged_integer, increment_decrement_operators)
+TEST(TaggedInteger, increment_decrement_operators)
 {
     TagInt const zero(0);
     TagInt const one(1);
@@ -146,7 +150,7 @@ TEST(tagged_integer, increment_decrement_operators)
     EXPECT_EQ(a, zero);
 }
 
-TEST(tagged_integer, arithmetic_operators)
+TEST(TaggedInteger, arithmetic_operators)
 {
     TagInt const a{-2};
     EXPECT_EQ(+a, TagInt{-2});
@@ -157,7 +161,7 @@ TEST(tagged_integer, arithmetic_operators)
     EXPECT_EQ(TagInt{8} / TagInt{4}, TagInt{2});
     EXPECT_EQ(TagInt{7} % TagInt{4}, TagInt{3});
 
-    EXPECT_EQ(~TagInt{8}, TagInt{~TagInt::value_type{8}});
+    EXPECT_EQ(~TagInt{8}, TagInt{~TagInt::ValueType{8}});
     EXPECT_EQ((TagInt{6} & TagInt{3}), TagInt{2});
     EXPECT_EQ((TagInt{6} | TagInt{3}), TagInt{7});
     EXPECT_EQ((TagInt{6} ^ TagInt{3}), TagInt{5});
@@ -166,7 +170,7 @@ TEST(tagged_integer, arithmetic_operators)
     EXPECT_EQ((TagInt{16} >> TagInt{2}), TagInt{4});
 }
 
-TEST(tagged_integer, assignment_operators)
+TEST(TaggedInteger, assignment_operators)
 {
     TagInt a{-2};
     TagInt b{0};

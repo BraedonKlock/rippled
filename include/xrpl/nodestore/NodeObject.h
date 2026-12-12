@@ -20,7 +20,7 @@ enum class NodeObjectType : std::uint32_t {
     Ledger = 1,
     AccountNode = 3,
     TransactionNode = 4,
-    Dummy = 512  // an invalid or missing object
+    Dummy = 512,  // an invalid or missing object
 };
 
 /**
@@ -49,7 +49,7 @@ private:
 
 public:
     // This constructor is private, use createObject instead.
-    NodeObject(NodeObjectType type, Blob&& data, uint256 const& hash, PrivateAccess);
+    NodeObject(NodeObjectType type, Blob&& data, UInt256 const& hash, PrivateAccess);
 
     /**
      * Create an object from fields.
@@ -58,13 +58,12 @@ public:
      * underlying storage for the Blob is taken over by the NodeObject.
      *
      * @param type The type of object.
-     * @param ledgerIndex The ledger in which this object appears.
      * @param data A buffer containing the payload. The caller's variable
      *             is overwritten.
      * @param hash The 256-bit hash of the payload data.
      */
     static std::shared_ptr<NodeObject>
-    createObject(NodeObjectType type, Blob&& data, uint256 const& hash);
+    createObject(NodeObjectType type, Blob&& data, UInt256 const& hash);
 
     /**
      * Returns the type of this object.
@@ -75,7 +74,7 @@ public:
     /**
      * Returns the hash of the data.
      */
-    [[nodiscard]] uint256 const&
+    [[nodiscard]] UInt256 const&
     getHash() const;
 
     /**
@@ -86,7 +85,7 @@ public:
 
 private:
     NodeObjectType const type_;
-    uint256 const hash_;
+    UInt256 const hash_;
     Blob const data_;
 };
 

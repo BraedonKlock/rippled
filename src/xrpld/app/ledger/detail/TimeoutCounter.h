@@ -50,6 +50,9 @@ namespace xrpl {
  * whether to postpone failure and reset the timeout. However, if it can
  * complete all its work in one synchronous step (while it holds the lock), then
  * it can ignore `progress_`.
+ *
+ * `isDone` is not terminal for every subtype: TransactionAcquire::stillNeed()
+ * clears `failed_` and calls `setTimer` again.
  */
 class TimeoutCounter
 {
@@ -79,7 +82,7 @@ protected:
 
     TimeoutCounter(
         Application& app,
-        uint256 const& targetHash,
+        UInt256 const& targetHash,
         std::chrono::milliseconds timeoutInterval,
         QueueJobParameter&& jobParameter,
         beast::Journal journal);
@@ -98,9 +101,14 @@ protected:
 
     /**
      * Hook called from invokeOnTimer().
+     *
+     * @param progress Whether the subtype recorded progress since the
+     *        last call.
+     * @param sl Proof mtx_ is held. mtx_ is recursive, so a nested lock taken
+     *        inside the call does not release it.
      */
     virtual void
-    onTimer(bool progress, ScopedLockType&) = 0;
+    onTimer(bool progress, ScopedLockType& sl) = 0;
 
     /**
      * Return a weak pointer to this.
@@ -124,7 +132,7 @@ protected:
      * The hash of the object (in practice, always a ledger) we are trying to
      * fetch.
      */
-    uint256 const hash_;
+    UInt256 const hash_;
     int timeouts_{0};
     bool complete_{false};
     bool failed_{false};
@@ -132,9 +140,6 @@ protected:
      * Whether forward progress has been made.
      */
     bool progress_{false};
-    /**
-     * The minimum time to wait between calls to execute().
-     */
     std::chrono::milliseconds timerInterval_;
 
     QueueJobParameter queueJobParameter_;

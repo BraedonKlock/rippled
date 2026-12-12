@@ -7,11 +7,13 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -32,6 +34,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -41,8 +44,8 @@
 
 namespace xrpl::nft {
 
-static SLE::const_pointer
-locatePage(ReadView const& view, AccountID const& owner, uint256 const& id)
+static SLE::ConstPointer
+locatePage(ReadView const& view, AccountID const& owner, UInt256 const& id)
 {
     auto const first = keylet::nftokenPage(keylet::nftokenPageMin(owner), id);
     auto const last = keylet::nftokenPageMax(owner);
@@ -54,8 +57,8 @@ locatePage(ReadView const& view, AccountID const& owner, uint256 const& id)
         Keylet(ltNFTOKEN_PAGE, view.succ(first.key, last.key.next()).value_or(last.key)));
 }
 
-static SLE::pointer
-locatePage(ApplyView& view, AccountID const& owner, uint256 const& id)
+static SLE::Pointer
+locatePage(ApplyView& view, AccountID const& owner, UInt256 const& id)
 {
     auto const first = keylet::nftokenPage(keylet::nftokenPageMin(owner), id);
     auto const last = keylet::nftokenPageMax(owner);
@@ -67,11 +70,11 @@ locatePage(ApplyView& view, AccountID const& owner, uint256 const& id)
         Keylet(ltNFTOKEN_PAGE, view.succ(first.key, last.key.next()).value_or(last.key)));
 }
 
-static SLE::pointer
+static SLE::Pointer
 getPageForToken(
     ApplyView& view,
     AccountID const& owner,
-    uint256 const& id,
+    UInt256 const& id,
     std::function<void(ApplyView&, AccountID const&)> const& createCallback)
 {
     auto const base = keylet::nftokenPageMin(owner);
@@ -114,7 +117,7 @@ getPageForToken(
         // We prefer to keep equivalent NFTs on a page boundary.  That gives
         // any additional equivalent NFTs maximum room for expansion.
         // Round up the boundary until there's a non-equivalent entry.
-        uint256 const cmp =
+        UInt256 const cmp =
             narr[(kDirMaxTokensPerPage / 2) - 1].getFieldH256(sfNFTokenID) & nft::kPageMask;
 
         // Note that the calls to find_if_not() and (later) find_if()
@@ -173,25 +176,25 @@ getPageForToken(
 
     // Determine the ID for the page index.
     //
-    // Note that we use uint256::next() because there's a subtlety in the way
+    // Note that we use UInt256::next() because there's a subtlety in the way
     // NFT pages are structured.  The low 96-bits of NFT ID must be strictly
     // less than the low 96-bits of the enclosing page's index.  In order to
     // accommodate that requirement we use an index one higher than the
     // largest NFT in the page.
-    uint256 const tokenIDForNewPage = narr.size() == kDirMaxTokensPerPage
+    UInt256 const tokenIDForNewPage = narr.size() == kDirMaxTokensPerPage
         ? narr[kDirMaxTokensPerPage - 1].getFieldH256(sfNFTokenID).next()
         : carr[0].getFieldH256(sfNFTokenID);
 
-    auto np = std::make_shared<SLE>(keylet::nftokenPage(base, tokenIDForNewPage));
+    auto const np = std::make_shared<SLE>(keylet::nftokenPage(base, tokenIDForNewPage));
     XRPL_ASSERT(np->key() > base.key, "xrpl::nft::getPageForToken : valid NFT page index");
     np->setFieldArray(sfNFTokens, narr);
     np->setFieldH256(sfNextPageMin, cp->key());
 
-    if (auto ppm = (*cp)[~sfPreviousPageMin])
+    if (auto const ppm = (*cp)[~sfPreviousPageMin])
     {
         np->setFieldH256(sfPreviousPageMin, *ppm);
 
-        if (auto p3 = view.peek(Keylet(ltNFTOKEN_PAGE, *ppm)))
+        if (auto const p3 = view.peek(Keylet(ltNFTOKEN_PAGE, *ppm)))
         {
             p3->setFieldH256(sfNextPageMin, np->key());
             view.update(p3);
@@ -210,7 +213,7 @@ getPageForToken(
 }
 
 bool
-compareTokens(uint256 const& a, uint256 const& b)
+compareTokens(UInt256 const& a, UInt256 const& b)
 {
     // The sort of NFTokens needs to be fully deterministic, but the sort
     // is weird because we sort on the low 96-bits first. But if the low
@@ -227,10 +230,10 @@ TER
 changeTokenURI(
     ApplyView& view,
     AccountID const& owner,
-    uint256 const& nftokenID,
+    UInt256 const& nftokenID,
     std::optional<xrpl::Slice> const& uri)
 {
-    SLE::pointer const page = locatePage(view, owner, nftokenID);
+    SLE::Pointer const page = locatePage(view, owner, nftokenID);
 
     // If the page couldn't be found, the given NFT isn't owned by this account
     if (!page)
@@ -269,7 +272,7 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft)
     // First, we need to locate the page the NFT belongs to, creating it
     // if necessary. This operation may fail if it is impossible to insert
     // the NFT.
-    SLE::pointer const page =
+    SLE::Pointer const page =
         getPageForToken(view, owner, nft[sfNFTokenID], [](ApplyView& view, AccountID const& owner) {
             increaseOwnerCount(view, owner, {}, 1, beast::Journal{beast::Journal::getNullSink()});
         });
@@ -294,7 +297,7 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft)
 }
 
 static bool
-mergePages(ApplyView& view, SLE::ref p1, SLE::ref p2)
+mergePages(ApplyView& view, SLE::Ref p1, SLE::Ref p2)
 {
     if (p1->key() >= p2->key())
         Throw<std::runtime_error>("mergePages: pages passed in out of order!");
@@ -332,7 +335,7 @@ mergePages(ApplyView& view, SLE::ref p1, SLE::ref p2)
 
     if (auto const ppm = (*p1)[~sfPreviousPageMin])
     {
-        auto p0 = view.peek(Keylet(ltNFTOKEN_PAGE, *ppm));
+        auto const p0 = view.peek(Keylet(ltNFTOKEN_PAGE, *ppm));
 
         if (!p0)
             Throw<std::runtime_error>("mergePages: p0 can't be located!");
@@ -353,9 +356,9 @@ mergePages(ApplyView& view, SLE::ref p1, SLE::ref p2)
  * Remove the token from the owner's token directory.
  */
 TER
-removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID)
+removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID)
 {
-    SLE::pointer const page = locatePage(view, owner, nftokenID);
+    SLE::Pointer const page = locatePage(view, owner, nftokenID);
 
     // If the page couldn't be found, the given NFT isn't owned by this account
     if (!page)
@@ -368,13 +371,13 @@ removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID)
  * Remove the token from the owner's token directory.
  */
 TER
-removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID, SLE::ref curr)
+removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID, SLE::Ref curr)
 {
     // We found a page, but the given NFT may not be in it.
     auto arr = curr->getFieldArray(sfNFTokens);
 
     {
-        auto x = std::ranges::find_if(
+        auto const x = std::ranges::find_if(
             arr, [&nftokenID](STObject const& obj) { return (obj[sfNFTokenID] == nftokenID); });
 
         if (x == arr.end())
@@ -384,8 +387,8 @@ removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID, S
     }
 
     // Page management:
-    auto const loadPage = [&view](SLE::ref page1, SF_UINT256 const& field) {
-        SLE::pointer page2;
+    auto const loadPage = [&view](SLE::Ref page1, SF_UINT256 const& field) {
+        SLE::Pointer page2;
 
         if (auto const id = (*page1)[~field])
         {
@@ -393,9 +396,11 @@ removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID, S
 
             if (!page2)
             {
-                Throw<std::runtime_error>(
-                    "page " + to_string(page1->key()) + " has a broken " + field.getName() +
-                    " field pointing to " + to_string(*id));
+                Throw<std::runtime_error>(std::format(
+                    "page {} has a broken {} field pointing to {}",
+                    to_string(page1->key()),
+                    field.getName(),
+                    to_string(*id)));
             }
         }
 
@@ -519,9 +524,9 @@ removeToken(ApplyView& view, AccountID const& owner, uint256 const& nftokenID, S
 }
 
 std::optional<STObject>
-findToken(ReadView const& view, AccountID const& owner, uint256 const& nftokenID)
+findToken(ReadView const& view, AccountID const& owner, UInt256 const& nftokenID)
 {
-    SLE::const_pointer const page = locatePage(view, owner, nftokenID);
+    SLE::ConstPointer const page = locatePage(view, owner, nftokenID);
 
     // If the page couldn't be found, the given NFT isn't owned by this account
     if (!page)
@@ -538,9 +543,9 @@ findToken(ReadView const& view, AccountID const& owner, uint256 const& nftokenID
 }
 
 std::optional<TokenAndPage>
-findTokenAndPage(ApplyView& view, AccountID const& owner, uint256 const& nftokenID)
+findTokenAndPage(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID)
 {
-    SLE::pointer page = locatePage(view, owner, nftokenID);
+    SLE::Pointer page = locatePage(view, owner, nftokenID);
 
     // If the page couldn't be found, the given NFT isn't owned by this account
     if (!page)
@@ -596,7 +601,7 @@ removeTokenOffersWithLimit(ApplyView& view, Keylet const& directory, std::size_t
                 else
                 {
                     Throw<std::runtime_error>(
-                        "Offer " + to_string(offerIndexes[i]) + " cannot be deleted!");
+                        std::format("Offer {} cannot be deleted!", to_string(offerIndexes[i])));
                 }
             }
 
@@ -609,7 +614,7 @@ removeTokenOffersWithLimit(ApplyView& view, Keylet const& directory, std::size_t
 }
 
 bool
-deleteTokenOffer(ApplyView& view, SLE::ref offer)
+deleteTokenOffer(ApplyView& view, SLE::Ref offer, DeleteTokenOfferOptions options)
 {
     if (offer->getType() != ltNFTOKEN_OFFER)
         return false;
@@ -631,7 +636,14 @@ deleteTokenOffer(ApplyView& view, SLE::ref offer)
 
     decreaseOwnerCount(view, owner, {}, 1, beast::Journal{beast::Journal::getNullSink()});
 
-    view.erase(offer);
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(offer);
+    }
+    else
+    {
+        view.erase(offer);
+    }
     return true;
 }
 
@@ -642,7 +654,7 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner)
 
     auto const last = keylet::nftokenPageMax(owner);
 
-    SLE::pointer page = view.peek(Keylet(
+    SLE::Pointer page = view.peek(Keylet(
         ltNFTOKEN_PAGE,
         view.succ(keylet::nftokenPageMin(owner).key, last.key.next()).value_or(last.key)));
 
@@ -676,10 +688,15 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner)
         view.update(page);
     }
 
-    SLE::pointer nextPage;
-    while (
-        (nextPage = view.peek(Keylet(
-             ltNFTOKEN_PAGE, view.succ(page->key().next(), last.key.next()).value_or(last.key)))))
+    bool const fixCleanup = view.rules().enabled(fixCleanup3_5_0);
+    auto const succFrom = [fixCleanup](uint256 const& key) {
+        return fixCleanup ? key : key.next();
+    };
+
+    SLE::Pointer nextPage;
+    while ((
+        nextPage = view.peek(Keylet(
+            ltNFTOKEN_PAGE, view.succ(succFrom(page->key()), last.key.next()).value_or(last.key)))))
     {
         if (!page->isFieldPresent(sfNextPageMin) ||
             page->getFieldH256(sfNextPageMin) != nextPage->key())
@@ -733,9 +750,9 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner)
             if (!newPrev)
             {
                 // LCOV_EXCL_START
-                Throw<std::runtime_error>(
-                    "NFTokenPage directory for " + to_string(owner) +
-                    " cannot be repaired. Unexpected link problem.");
+                Throw<std::runtime_error>(std::format(
+                    "NFTokenPage directory for {} cannot be repaired. Unexpected link problem.",
+                    to_string(owner)));
                 // LCOV_EXCL_STOP
             }
             newPrev->at(sfNextPageMin) = nextPage->key();
@@ -771,6 +788,12 @@ tokenOfferCreatePreflight(
     {
         // An offer for a negative amount makes no sense.
         return temBAD_AMOUNT;
+    }
+
+    if (rules.enabled(fixCleanup3_4_0) && badAsset() == amount.asset())
+    {
+        // We don't allow a non-native currency to use the currency code XRP.
+        return temBAD_CURRENCY;
     }
 
     if (!isXRP(amount))
@@ -847,22 +870,28 @@ tokenOfferCreatePreclaim(
         auto const root = view.read(keylet::account(nftIssuer));
         XRPL_ASSERT(root, "xrpl::nft::tokenOfferCreatePreclaim : non-null account");
 
-        if (auto minter = (*root)[~sfNFTokenMinter]; minter != acctID)
+        if (auto const minter = (*root)[~sfNFTokenMinter]; minter != acctID)
             return tefNFTOKEN_IS_NOT_TRANSFERABLE;
     }
 
-    if (isFrozen(view, acctID, amount.get<Issue>().currency, amount.getIssuer()))
+    // The IOU issuer is not subject to their own global freeze when the offer
+    // is denominated in their own IOU (e.g. receiving their own transfer fees),
+    // and they cannot hold a trust line to themselves.
+    bool const acctIsIouIssuer =
+        view.rules().enabled(fixCleanup3_4_0) && acctID == amount.getIssuer();
+    if (!acctIsIouIssuer &&
+        isFrozen(view, acctID, amount.get<Issue>().currency, amount.getIssuer()))
         return tecFROZEN;
 
     // If this is an offer to buy the token, the account must have the
     // needed funds at hand; but note that funds aren't reserved and the
     // offer may later become unfunded.
-    if ((txFlags & tfSellNFToken) == 0)
+    if ((txFlags & tfSellNFToken) == 0 &&
+        accountFunds(view, acctID, amount, FreezeHandling::ZeroIfFrozen, j).signum() <= 0)
     {
         // We allow an IOU issuer to make a buy offer
         // using their own currency.
-        if (accountFunds(view, acctID, amount, FreezeHandling::ZeroIfFrozen, j).signum() <= 0)
-            return tecUNFUNDED_OFFER;
+        return tecUNFUNDED_OFFER;
     }
 
     if (dest)
@@ -915,7 +944,7 @@ tokenOfferCreateApply(
     std::optional<AccountID> const& dest,
     std::optional<std::uint32_t> const& expiration,
     SeqProxy seqProxy,
-    uint256 const& nftokenID,
+    UInt256 const& nftokenID,
     XRPAmount const& priorBalance,
     beast::Journal j,
     std::uint32_t txFlags)
@@ -925,7 +954,7 @@ tokenOfferCreateApply(
         priorBalance < accountReserve(view, acct, j, {.ownerCountDelta = 1}))
         return tecINSUFFICIENT_RESERVE;
 
-    auto const offerID = keylet::nftokenOffer(acctID, seqProxy.value());
+    auto const offerID = keylet::nftokenOffer(acctID, seqProxy);
 
     // Create the offer:
     {
@@ -943,7 +972,7 @@ tokenOfferCreateApply(
         auto const offerNode = view.dirInsert(
             isSellOffer ? keylet::nftSells(nftokenID) : keylet::nftBuys(nftokenID),
             offerID,
-            [&nftokenID, isSellOffer](SLE::ref sle) {
+            [&nftokenID, isSellOffer](SLE::Ref sle) {
                 (*sle)[sfFlags] = isSellOffer ? lsfNFTokenSellOffers : lsfNFTokenBuyOffers;
                 (*sle)[sfNFTokenID] = nftokenID;
             });
@@ -956,7 +985,7 @@ tokenOfferCreateApply(
         if (isSellOffer)
             sleFlags |= lsfSellNFToken;
 
-        auto offer = std::make_shared<SLE>(offerID);
+        auto const offer = std::make_shared<SLE>(offerID);
         (*offer)[sfOwner] = acctID;
         (*offer)[sfNFTokenID] = nftokenID;
         (*offer)[sfAmount] = amount;
@@ -1025,6 +1054,17 @@ checkTrustlineAuthorized(
             {
                 return tecNO_AUTH;
             }
+        }
+    }
+
+    if (view.rules().enabled(fixCleanup3_5_0))
+    {
+        if (auto const ter = checkLPTokenAuthorization(view, id, issue); !isTesSuccess(ter))
+        {
+            JLOG(j.debug()) << "xrpl::nft::checkTrustlineAuthorized: not "
+                               "authorized for the AMM's assets: "
+                            << to_string(id);
+            return ter;
         }
     }
 

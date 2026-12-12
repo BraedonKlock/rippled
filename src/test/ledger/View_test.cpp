@@ -43,6 +43,7 @@
 #include <xrpl/protocol/UintTypes.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -57,11 +58,11 @@ class View_test : public beast::unit_test::Suite
     static Keylet
     k(std::uint64_t id)
     {
-        return Keylet{ltACCOUNT_ROOT, uint256(id)};
+        return Keylet{ltACCOUNT_ROOT, UInt256(id)};
     }
 
     // Create SLE with key and payload
-    static SLE::pointer
+    static SLE::Pointer
     sle(std::uint64_t id, std::uint32_t seq = 1)
     {
         auto const le = std::make_shared<SLE>(k(id));
@@ -79,7 +80,7 @@ class View_test : public beast::unit_test::Suite
 
     // Set payload on SLE
     static void
-    seq(SLE::ref le, std::uint32_t seq)
+    seq(SLE::Ref le, std::uint32_t seq)
     {
         le->setFieldU32(sfSequence, seq);
     }
@@ -90,7 +91,7 @@ class View_test : public beast::unit_test::Suite
     {
         openLedger.modify([](OpenView& view, beast::Journal) {
             // HACK!
-            std::optional<uint256> next;
+            std::optional<UInt256> next;
             next.emplace(0);
             for (;;)
             {
@@ -107,7 +108,7 @@ class View_test : public beast::unit_test::Suite
     wipe(Ledger& ledger)
     {
         // HACK!
-        std::optional<uint256> next;
+        std::optional<UInt256> next;
         next.emplace(0);
         for (;;)
         {
@@ -154,7 +155,7 @@ class View_test : public beast::unit_test::Suite
             kCreateGenesis,
             Rules{config.features},
             config.fees.toFees(),
-            std::vector<uint256>{},
+            std::vector<UInt256>{},
             env.app().getNodeFamily());
         auto const ledger =
             std::make_shared<Ledger>(*genesis, env.app().getTimeKeeper().closeTime());
@@ -170,7 +171,7 @@ class View_test : public beast::unit_test::Suite
         BEAST_EXPECT(seq(v.read(k(2))) == 2);
         ledger->rawInsert(sle(3, 3));
         BEAST_EXPECT(seq(v.read(k(3))) == 3);
-        auto s = copy(v.read(k(2)));
+        auto const s = copy(v.read(k(2)));
         seq(s, 4);
         ledger->rawReplace(s);
         BEAST_EXPECT(seq(v.read(k(2))) == 4);
@@ -279,6 +280,207 @@ class View_test : public beast::unit_test::Suite
         succ(v0, 7, std::nullopt);
     }
 
+    // Counts the successor lookups a view above it makes against the base, so
+    // the erased-run memo and its invalidation can be observed directly. The
+    // returned key alone cannot tell them apart: the local successor scan
+    // surfaces a reinserted key even when the base walk jumps a stale run.
+    struct CountingSuccView : Sandbox
+    {
+        using Sandbox::Sandbox;
+        mutable std::size_t succCalls = 0;
+
+        std::optional<Key>
+        succ(Key const& key, std::optional<Key> const& last = std::nullopt) const override
+        {
+            ++succCalls;
+            return Sandbox::succ(key, last);
+        }
+    };
+
+    // In Debug builds (NDEBUG unset) succ() runs an extra plain verification
+    // walk whenever it used the memo to jump a run, and that walk also goes
+    // through the counting base. Walks that did not jump are unaffected; for the
+    // ones that did, pick the higher count for the active build mode.
+    static std::size_t
+    expectLookups([[maybe_unused]] std::size_t release, [[maybe_unused]] std::size_t debug)
+    {
+#ifdef NDEBUG
+        return release;
+#else
+        return debug;
+#endif
+    }
+
+    // Exercise ApplyStateTable::succ's erased-run memoization and its
+    // invalidation when an erased key is brought back by insert().
+    void
+    testSuccErasedRuns()
+    {
+        testcase("Erased runs in succ");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        // Base view holds a contiguous block of keys 1..10 and counts the base
+        // lookups made by the sandbox stacked on top of it.
+        CountingSuccView v0(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            v0.rawInsert(sle(id));
+
+        // Erase the middle run 2..9 in a sandbox, leaving 1 and 10 live.
+        Sandbox v1(&v0);
+        for (std::uint64_t id = 2; id <= 9; ++id)
+            v1.erase(v1.peek(k(id)));
+
+        auto const baseLookups = [&](auto&& walk) {
+            v0.succCalls = 0;
+            walk();
+            return v0.succCalls;
+        };
+
+        // The first walk steps through every erased key 2..9 and then finds the
+        // live 10: nine base lookups. It memoizes the run 2..9.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 1, 10); }) == 9);
+        // A repeat walk jumps the memoized run: land on 2, jump to 9, find 10.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 1, 10); }) == expectLookups(2, 11));
+        // Starting inside the run misses the memo (it is keyed on the run's
+        // first key), so the walk re-steps 6..9 and then finds 10: five lookups.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 5, 10); }) == 5);
+
+        // A `last` bound falling inside the erased run yields no successor.
+        BEAST_EXPECT(!v1.succ(k(1).key, k(8).key));
+
+        // Invalidation: bring key 5 back to life inside the memoized run.
+        // insert() clears the memo, so the next walk must re-traverse 2, 3, 4
+        // and stop at 5 (four base lookups) instead of jumping the stale run to
+        // 9 (two lookups) and leaving the local scan to surface 5. The result
+        // is 5 either way; the lookup count is what shows the memo was cleared.
+        v1.insert(sle(5));
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 1, 5); }) == 4);
+        // 5 is live again: starting at 4 finds it in a single base lookup.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 4, 5); }) == 1);
+        // Starting at 5 re-walks the erased tail 6..9 to reach 10: five lookups.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 5, 10); }) == 5);
+
+        // Erase the tail too: nothing live remains after 5. The walk lands on 6,
+        // jumps the memoized run 6..9, then finds 10 also erased: three lookups.
+        v1.erase(v1.peek(k(10)));
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 5, std::nullopt); }) == expectLookups(3, 9));
+    }
+
+    // A child sandbox stacked on a parent that already holds a memo (the shape
+    // flow() uses) must see successors consistently through the parent's memo,
+    // and the child's own erasures stay scoped to the child.
+    void
+    testChildSandboxOnMemoParent()
+    {
+        testcase("Child sandbox on memoised parent");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        ApplyViewImpl v0(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            v0.rawInsert(sle(id));
+        Sandbox v1(&v0);
+        for (std::uint64_t id = 2; id <= 9; ++id)
+            v1.erase(v1.peek(k(id)));
+
+        // Populate the parent's memo.
+        succ(v1, 1, 10);
+
+        // A child sandbox on the memoised parent sees the same successors.
+        Sandbox v2(&v1);
+        succ(v2, 1, 10);
+        succ(v2, 5, 10);
+
+        // The child erasing the surviving key is scoped to the child: the child
+        // sees no successor after 1, the parent still sees 10.
+        v2.erase(v2.peek(k(10)));
+        succ(v2, 1, std::nullopt);
+        succ(v1, 1, 10);
+    }
+
+    // A run recorded while a `last` bound was in effect must not over-claim past
+    // the bound when the memo is later reused by an unbounded walk.
+    void
+    testRunRecordedUnderLastBound()
+    {
+        testcase("Erased run recorded under last bound");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        // Keys 1..10 live in the base; erase 2..7 and 9, leaving 8 and 10 live.
+        ApplyViewImpl v0(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            v0.rawInsert(sle(id));
+        Sandbox v1(&v0);
+        for (std::uint64_t id = 2; id <= 7; ++id)
+            v1.erase(v1.peek(k(id)));
+        v1.erase(v1.peek(k(9)));
+
+        // Bounded walk: last = 8 stops inside the erased run, so the memo can
+        // record only 2..7, not past the bound. Nothing live below 8.
+        BEAST_EXPECT(!v1.succ(k(1).key, k(8).key));
+
+        // Unbounded reuse must return the live key 8, not jump past it to 10.
+        // An over-claimed run (2..9) would wrongly skip 8 and return 10.
+        succ(v1, 1, 8);
+    }
+
+    // The same memo lives in RawStateTable, behind OpenView. Transactions in one
+    // open ledger erase pages that persist until the ledger closes, so later
+    // walks would be quadratic without it. A counting base confirms the memo and
+    // its invalidation on reinsert, as for ApplyStateTable above.
+    void
+    testRawStateTableErasedRuns()
+    {
+        testcase("Erased runs in RawStateTable succ");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        // Counting base holds keys 1..10; an OpenView on top erases the middle.
+        CountingSuccView base(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            base.rawInsert(sle(id));
+
+        OpenView ov(&base);
+        for (std::uint64_t id = 2; id <= 9; ++id)
+            ov.rawErase(sle(id));
+
+        auto const baseLookups = [&](auto&& walk) {
+            base.succCalls = 0;
+            walk();
+            return base.succCalls;
+        };
+
+        // First walk steps 2..9 then finds 10 (nine base lookups) and memoizes
+        // the run; the repeat jumps it (two lookups).
+        BEAST_EXPECT(baseLookups([&] { succ(ov, 1, 10); }) == 9);
+        BEAST_EXPECT(baseLookups([&] { succ(ov, 1, 10); }) == expectLookups(2, 11));
+
+        // Reinserting a key inside the run clears the memo, so the next walk
+        // re-traverses 2,3,4 and stops at 5 (four lookups) rather than jumping.
+        ov.rawInsert(sle(5));
+        BEAST_EXPECT(baseLookups([&] { succ(ov, 1, 5); }) == 4);
+
+        // OpenLedger::modify copies the published open view to build the next
+        // one, so the copy constructor must carry the memo across. A walk on the
+        // copy jumps the recorded run 2..4 instead of re-walking it: two lookups.
+        OpenView ov2(ov);
+        BEAST_EXPECT(baseLookups([&] { succ(ov2, 1, 5); }) == expectLookups(2, 6));
+    }
+
     void
     testStacked()
     {
@@ -297,7 +499,7 @@ class View_test : public beast::unit_test::Suite
             Sandbox v1(&v0);
             v1.erase(v1.peek(k(2)));
             v1.insert(sle(3, 3));
-            auto s = v1.peek(k(4));
+            auto const s = v1.peek(k(4));
             seq(s, 5);
             v1.update(s);
             BEAST_EXPECT(seq(v1.read(k(1))) == 1);
@@ -306,7 +508,7 @@ class View_test : public beast::unit_test::Suite
             BEAST_EXPECT(seq(v1.read(k(4))) == 5);
             {
                 Sandbox v2(&v1);
-                auto s2 = v2.peek(k(3));
+                auto const s2 = v2.peek(k(3));
                 seq(s2, 6);
                 v2.update(s2);
                 v2.erase(v2.peek(k(4)));
@@ -323,7 +525,7 @@ class View_test : public beast::unit_test::Suite
 
             {
                 Sandbox v2(&v1);
-                auto s2 = v2.peek(k(3));
+                auto const s2 = v2.peek(k(3));
                 seq(s2, 6);
                 v2.update(s2);
                 v2.erase(v2.peek(k(4)));
@@ -360,7 +562,7 @@ class View_test : public beast::unit_test::Suite
             OpenView v0(open.get());
             BEAST_EXPECT(v0.seq() != 98);
             BEAST_EXPECT(v0.seq() == open->seq());
-            BEAST_EXPECT(v0.parentCloseTime() != NetClock::time_point{99s});
+            BEAST_EXPECT(v0.parentCloseTime() != NetClock::TimePoint{99s});
             BEAST_EXPECT(v0.parentCloseTime() == open->parentCloseTime());
             {
                 // shallow copy
@@ -393,10 +595,10 @@ class View_test : public beast::unit_test::Suite
     }
 
     // Return a list of keys found via sles
-    static std::vector<uint256>
+    static std::vector<UInt256>
     sles(ReadView const& ledger)
     {
-        std::vector<uint256> v;
+        std::vector<UInt256> v;
         v.reserve(32);
         for (auto const& sle : ledger.sles)
             v.push_back(sle->key());
@@ -404,10 +606,10 @@ class View_test : public beast::unit_test::Suite
     }
 
     template <class... Args>
-    static std::vector<uint256>
+    static std::vector<UInt256>
     list(Args... args)
     {
-        return std::vector<uint256>({uint256(args)...});
+        return std::vector<UInt256>({UInt256(args)...});
     }
 
     void
@@ -422,14 +624,14 @@ class View_test : public beast::unit_test::Suite
             kCreateGenesis,
             Rules{config.features},
             config.fees.toFees(),
-            std::vector<uint256>{},
+            std::vector<UInt256>{},
             env.app().getNodeFamily());
         auto const ledger =
             std::make_shared<Ledger>(*genesis, env.app().getTimeKeeper().closeTime());
 
-        auto setup = [&ledger](std::vector<int> const& vec) {
+        auto const setup = [&ledger](std::vector<int> const& vec) {
             wipe(*ledger);
-            for (auto x : vec)
+            for (auto const x : vec)
             {
                 ledger->rawInsert(sle(x));
             }
@@ -437,105 +639,107 @@ class View_test : public beast::unit_test::Suite
         {
             setup({1, 2, 3});
             BEAST_EXPECT(sles(*ledger) == list(1, 2, 3));
-            auto e = ledger->stateMap().end();
+            auto const e = ledger->stateMap().end();
             auto b1 = ledger->stateMap().begin();
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(1)) == e);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(2)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(1)) == e);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(2)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(3)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(3)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(4)) == b1);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(5)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(4)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(5)) == b1);
             b1 = ledger->stateMap().begin();
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(0)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(0)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(1)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(1)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(2)) == b1);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(3)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(2)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(3)) == e);
         }
 
         {
             setup({2, 4, 6});
             BEAST_EXPECT(sles(*ledger) == list(2, 4, 6));
-            auto e = ledger->stateMap().end();
+            auto const e = ledger->stateMap().end();
             auto b1 = ledger->stateMap().begin();
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(1)) == e);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(2)) == e);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(3)) == b1);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(4)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(1)) == e);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(2)) == e);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(3)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(4)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(5)) == b1);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(6)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(5)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(6)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(7)) == b1);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(7)) == b1);
             b1 = ledger->stateMap().begin();
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(1)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(1)) == b1);
             ++b1;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(2)) == b1);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(3)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(2)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(3)) == b1);
             ++b1;
 
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(4)) == b1);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(5)) == b1);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(6)) == e);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(7)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(4)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(5)) == b1);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(6)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(7)) == e);
         }
         {
             setup({2, 3, 5, 6, 10, 15});
             BEAST_EXPECT(sles(*ledger) == list(2, 3, 5, 6, 10, 15));
-            auto e = ledger->stateMap().end();
+            auto const e = ledger->stateMap().end();
             auto b = ledger->stateMap().begin();
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(1)) == e);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(2)) == e);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(3)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(1)) == e);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(2)) == e);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(3)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(4)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(5)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(4)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(5)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(6)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(6)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(7)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(8)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(9)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(10)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(7)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(8)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(9)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(10)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(11)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(12)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(13)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(14)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(15)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(11)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(12)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(13)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(14)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(15)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(16)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(16)) == b);
             b = ledger->stateMap().begin();
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(0)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(1)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(0)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(1)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(2)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(2)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(3)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(4)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(3)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(4)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(5)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(5)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(6)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(7)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(8)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(9)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(6)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(7)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(8)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(9)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(10)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(11)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(12)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(13)) == b);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(14)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(10)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(11)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(12)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(13)) == b);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(14)) == b);
             ++b;
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(15)) == e);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(16)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(15)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(16)) == e);
         }
         {
             // some full trees, some empty trees, etc
-            setup({0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 20, 25, 30,
-                   32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 66, 100});
+            setup({
+                0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 20, 25,  30,
+                32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 66, 100,
+            });
             BEAST_EXPECT(
                 sles(*ledger) ==
                 list(
@@ -578,44 +782,44 @@ class View_test : public beast::unit_test::Suite
                     48,
                     66,
                     100));
-            auto b = ledger->stateMap().begin();
-            auto e = ledger->stateMap().end();
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(0)) == e);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(1)) == b);
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(5))->key() == uint256(4));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(15))->key() == uint256(14));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(16))->key() == uint256(15));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(19))->key() == uint256(16));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(20))->key() == uint256(16));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(24))->key() == uint256(20));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(31))->key() == uint256(30));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(32))->key() == uint256(30));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(40))->key() == uint256(39));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(47))->key() == uint256(46));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(48))->key() == uint256(47));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(64))->key() == uint256(48));
+            auto const b = ledger->stateMap().begin();
+            auto const e = ledger->stateMap().end();
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(0)) == e);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(1)) == b);
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(5))->key() == UInt256(4));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(15))->key() == UInt256(14));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(16))->key() == UInt256(15));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(19))->key() == UInt256(16));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(20))->key() == UInt256(16));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(24))->key() == UInt256(20));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(31))->key() == UInt256(30));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(32))->key() == UInt256(30));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(40))->key() == UInt256(39));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(47))->key() == UInt256(46));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(48))->key() == UInt256(47));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(64))->key() == UInt256(48));
 
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(90))->key() == uint256(66));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(96))->key() == uint256(66));
-            BEAST_EXPECT(ledger->stateMap().lowerBound(uint256(100))->key() == uint256(66));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(90))->key() == UInt256(66));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(96))->key() == UInt256(66));
+            BEAST_EXPECT(ledger->stateMap().lowerBound(UInt256(100))->key() == UInt256(66));
 
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(0))->key() == uint256(1));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(5))->key() == uint256(6));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(15))->key() == uint256(16));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(16))->key() == uint256(20));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(18))->key() == uint256(20));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(20))->key() == uint256(25));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(31))->key() == uint256(32));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(32))->key() == uint256(33));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(47))->key() == uint256(48));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(48))->key() == uint256(66));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(53))->key() == uint256(66));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(66))->key() == uint256(100));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(70))->key() == uint256(100));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(85))->key() == uint256(100));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(98))->key() == uint256(100));
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(100)) == e);
-            BEAST_EXPECT(ledger->stateMap().upperBound(uint256(155)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(0))->key() == UInt256(1));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(5))->key() == UInt256(6));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(15))->key() == UInt256(16));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(16))->key() == UInt256(20));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(18))->key() == UInt256(20));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(20))->key() == UInt256(25));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(31))->key() == UInt256(32));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(32))->key() == UInt256(33));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(47))->key() == UInt256(48));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(48))->key() == UInt256(66));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(53))->key() == UInt256(66));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(66))->key() == UInt256(100));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(70))->key() == UInt256(100));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(85))->key() == UInt256(100));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(98))->key() == UInt256(100));
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(100)) == e);
+            BEAST_EXPECT(ledger->stateMap().upperBound(UInt256(155)) == e);
         }
     }
 
@@ -631,11 +835,11 @@ class View_test : public beast::unit_test::Suite
             kCreateGenesis,
             Rules{config.features},
             config.fees.toFees(),
-            std::vector<uint256>{},
+            std::vector<UInt256>{},
             env.app().getNodeFamily());
         auto const ledger =
             std::make_shared<Ledger>(*genesis, env.app().getTimeKeeper().closeTime());
-        auto setup123 = [&ledger, this]() {
+        auto const setup123 = [&ledger, this] {
             // erase middle element
             wipe(*ledger);
             ledger->rawInsert(sle(1));
@@ -651,15 +855,15 @@ class View_test : public beast::unit_test::Suite
             view.rawInsert(sle(5));
             BEAST_EXPECT(sles(view) == list(2, 3, 4, 5));
             auto b = view.sles.begin();
-            BEAST_EXPECT(view.sles.upperBound(uint256(1)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(1)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(2)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(2)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(3)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(3)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(4)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(4)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(5)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(5)) == b);
         }
         {
             setup123();
@@ -670,14 +874,14 @@ class View_test : public beast::unit_test::Suite
             view.rawInsert(sle(5));
             BEAST_EXPECT(sles(view) == list(3, 4, 5));
             auto b = view.sles.begin();
-            BEAST_EXPECT(view.sles.upperBound(uint256(1)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(2)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(1)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(2)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(3)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(3)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(4)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(4)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(5)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(5)) == b);
         }
         {
             setup123();
@@ -689,13 +893,13 @@ class View_test : public beast::unit_test::Suite
             view.rawInsert(sle(5));
             BEAST_EXPECT(sles(view) == list(4, 5));
             auto b = view.sles.begin();
-            BEAST_EXPECT(view.sles.upperBound(uint256(1)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(2)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(3)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(1)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(2)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(3)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(4)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(4)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(5)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(5)) == b);
         }
         {
             setup123();
@@ -706,14 +910,14 @@ class View_test : public beast::unit_test::Suite
             BEAST_EXPECT(sles(view) == list(1, 2, 4, 5));
             auto b = view.sles.begin();
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(1)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(1)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(2)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(3)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(2)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(3)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(4)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(4)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(5)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(5)) == b);
         }
         {
             setup123();
@@ -729,12 +933,12 @@ class View_test : public beast::unit_test::Suite
             BEAST_EXPECT(sles(view) == list(1, 2));
             auto b = view.sles.begin();
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(1)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(1)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(2)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(3)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(4)) == b);
-            BEAST_EXPECT(view.sles.upperBound(uint256(5)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(2)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(3)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(4)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(5)) == b);
 
             view.rawInsert(sle(5));
             view.rawInsert(sle(4));
@@ -742,15 +946,15 @@ class View_test : public beast::unit_test::Suite
             BEAST_EXPECT(sles(view) == list(1, 2, 3, 4, 5));
             b = view.sles.begin();
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(1)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(1)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(2)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(2)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(3)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(3)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(4)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(4)) == b);
             ++b;
-            BEAST_EXPECT(view.sles.upperBound(uint256(5)) == b);
+            BEAST_EXPECT(view.sles.upperBound(UInt256(5)) == b);
         }
     }
 
@@ -968,8 +1172,6 @@ class View_test : public beast::unit_test::Suite
         eA.close();
         auto const rdViewA4 = eA.closed();
 
-        // The two Env's can't share the same ports, so modify the config
-        // of the second Env to use higher port numbers
         Env eB{*this, envconfig(), nullptr, beast::Severity::Disabled};
 
         // Make ledgers that are incompatible with the first ledgers.  Note
@@ -983,7 +1185,7 @@ class View_test : public beast::unit_test::Suite
         auto const rdViewB4 = eB.closed();
 
         // Check for compatibility.
-        auto jStream = eA.journal.error();
+        auto const jStream = eA.journal.error();
         BEAST_EXPECT(areCompatible(*rdViewA3, *rdViewA4, jStream, ""));
         BEAST_EXPECT(areCompatible(*rdViewA4, *rdViewA3, jStream, ""));
         BEAST_EXPECT(areCompatible(*rdViewA4, *rdViewA4, jStream, ""));
@@ -1021,7 +1223,7 @@ class View_test : public beast::unit_test::Suite
                 kCreateGenesis,
                 Rules{config.features},
                 config.fees.toFees(),
-                std::vector<uint256>{},
+                std::vector<UInt256>{},
                 env.app().getNodeFamily());
             auto const ledger =
                 std::make_shared<Ledger>(*genesis, env.app().getTimeKeeper().closeTime());
@@ -1055,6 +1257,10 @@ class View_test : public beast::unit_test::Suite
         testLedger();
         testMeta();
         testMetaSucc();
+        testSuccErasedRuns();
+        testChildSandboxOnMemoParent();
+        testRunRecordedUnderLastBound();
+        testRawStateTableErasedRuns();
         testStacked();
         testContext();
         testSles();
@@ -1088,7 +1294,7 @@ class GetAmendments_test : public beast::unit_test::Suite
                 break;
         }
 
-        // There should be at least 3 amendments.  Don't do exact comparison
+        // Don't do exact comparison
         // to avoid maintenance as more amendments are added in the future.
         BEAST_EXPECT(i == 254);
         BEAST_EXPECT(majorities.size() >= 2);

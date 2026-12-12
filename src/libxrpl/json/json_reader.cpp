@@ -3,9 +3,11 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/json/json_value.h>
 
+#include <fast_float/fast_float.h>  // IWYU pragma: keep
+#include <fast_float/parse_number.h>
+
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <istream>
@@ -74,8 +76,6 @@ Reader::parse(std::istream& sin, Value& root)
     // Those would allow streamed input from a file, if parse() were a
     // template function.
 
-    // Since std::string is reference-counted, this at least does not
-    // create an extra copy.
     std::string doc;
     std::getline(sin, doc, (char)EOF);
     return parse(doc, root);
@@ -605,8 +605,14 @@ Reader::decodeNumber(Token& token)
 bool
 Reader::decodeDouble(Token& token)
 {
+    // Sanity check to avoid buffer overflow exploits.
+    if (token.end < token.start)
+    {
+        return addError("Unable to parse token length", token);
+    }
+
     double value = 0;
-    auto const [ptr, ec] = std::from_chars(token.start, token.end, value);
+    auto const [ptr, ec] = fast_float::from_chars(token.start, token.end, value);
 
     // Reject anything from_chars could not turn into a finite double:
     //   - ec != std::errc{}: no valid conversion, or an out-of-range magnitude
@@ -836,7 +842,7 @@ Reader::addErrorAndRecover(std::string const& message, Token& token, TokenType s
 Value&
 Reader::currentValue()
 {
-    return *(nodes_.top());
+    return *nodes_.top();
 }
 
 Reader::Char
@@ -910,7 +916,6 @@ operator>>(std::istream& sin, Value& root)
     json::Reader reader;
     bool const ok = reader.parse(sin, root);
 
-    // XRPL_ASSERT(ok, "json::operator>>() : parse succeeded");
     if (!ok)
         xrpl::Throw<std::runtime_error>(reader.getFormattedErrorMessages());
 

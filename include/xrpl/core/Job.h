@@ -1,3 +1,4 @@
+// cspell:words txnset
 #pragma once
 
 #include <xrpl/basics/CountedObject.h>
@@ -81,7 +82,7 @@ enum JobType {
 class Job : public CountedObject<Job>
 {
 public:
-    using clock_type = std::chrono::steady_clock;
+    using ClockType = std::chrono::steady_clock;
 
     /**
      * Default constructor.
@@ -94,7 +95,6 @@ public:
     //             What is the semantic meaning of a Job with no associated
     //             function? Having the invariant "all Job objects refer to
     //             a job" would reduce the number of states.
-    //
     Job();
 
     Job(JobType type, std::uint64_t index);
@@ -112,7 +112,7 @@ public:
     /**
      * Returns the time when the job was queued.
      */
-    [[nodiscard]] clock_type::time_point const&
+    [[nodiscard]] ClockType::time_point const&
     queueTime() const;
 
     void
@@ -135,7 +135,7 @@ private:
     std::function<void()> job_;
     std::shared_ptr<LoadEvent> loadEvent_;
     std::string name_;
-    clock_type::time_point queueTime_;
+    ClockType::time_point queueTime_;
 };
 
 using JobCounter = ClosureCounter<void>;

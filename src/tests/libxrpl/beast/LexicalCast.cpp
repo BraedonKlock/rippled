@@ -167,6 +167,8 @@ using IntegerTypes = ::testing::Types<  //
     int64_t,
     uint64_t>;
 
+namespace {
+
 struct IntegerTypeNames
 {
     template <class T>
@@ -178,8 +180,10 @@ struct IntegerTypeNames
     }
 };
 
+}  // namespace
+
 template <class T>
-class LexicalCastIntegers : public ::testing::Test
+struct LexicalCastIntegers : public ::testing::Test
 {
 };
 
@@ -189,7 +193,7 @@ TYPED_TEST(LexicalCastIntegers, round_trips_random_values)
 {
     static constexpr auto kSampleCount = 1000uz;
 
-    xor_shift_engine r{50};  // seeded per test so a failure reproduces on its own
+    XorShiftEngine r{50};  // seeded per test so a failure reproduces on its own
 
     for (auto i = 0uz; i < kSampleCount; ++i)
         expectRoundTrip(static_cast<TypeParam>(r()));

@@ -93,7 +93,7 @@ testableAmendments()
 {
     static FeatureBitset const kIds = [] {
         auto const& sa = allAmendments();
-        std::vector<uint256> feats;
+        std::vector<UInt256> feats;
         feats.reserve(sa.size());
         for (auto const& [s, vote] : sa)
         {
@@ -120,7 +120,7 @@ testableAmendments()
  * so that each case is exercised both with and without each feature.
  */
 inline std::vector<FeatureBitset>
-amendmentCombinations(std::initializer_list<uint256> features, FeatureBitset seed)
+amendmentCombinations(std::initializer_list<UInt256> features, FeatureBitset seed)
 {
     std::vector<FeatureBitset> result{seed};
     for (auto const& f : features)
@@ -219,8 +219,9 @@ public:
      * @param config The desired Config - ownership will be taken by moving
      * the pointer. See envconfig and related functions for common config
      * tweaks.
-     * @param args with_only_features() to explicitly enable or
-     * supported_features_except() to enable all and disable specific features.
+     * @param features The features to enable.
+     * @param logs Optional logs to use.
+     * @param thresh The log severity threshold.
      */
     // VFALCO Could wrap the suite::log in a Journal here
     Env(beast::unit_test::Suite& suite,
@@ -234,7 +235,7 @@ public:
     {
         memoize(Account::kMaster);
         Pathfinder::initPathTable();
-        foreachFeature(features, [&appFeats = app().config().features](uint256 const& f) {
+        foreachFeature(features, [&appFeats = app().config().features](UInt256 const& f) {
             appFeats.insert(f);
         });
     }
@@ -244,13 +245,11 @@ public:
      * features.
      *
      * This constructor will create an Env with the standard Env configuration
-     * (from envconfig()) and features explicitly specified. Use
-     * with_only_features(...) or supported_features_except(...) to create a
-     * collection of features appropriate for passing here.
+     * (from envconfig()) and features explicitly specified.
      *
      * @param suite the current unit_test::suite
-     * @param args collection of features
-     *
+     * @param features The features to enable.
+     * @param logs Optional logs to use.
      */
     Env(beast::unit_test::Suite& suite,
         FeatureBitset features,
@@ -321,7 +320,7 @@ public:
      * @note This is manually advanced when ledgers
      *       close or by callers.
      */
-    NetClock::time_point
+    NetClock::TimePoint
     // NOLINTNEXTLINE(readability-make-member-function-const)
     now()
     {
@@ -412,7 +411,7 @@ public:
      */
     bool
     close(
-        NetClock::time_point closeTime,
+        NetClock::TimePoint closeTime,
         std::optional<std::chrono::milliseconds> consensusDelay = std::nullopt);
 
     /**
@@ -480,7 +479,7 @@ public:
     {
         XRPL_ASSERT(
             app().getNumberOfThreads() == 1,
-            "syncClose() is only useful on an application with a single thread");
+            "xrpl::test::jtx::Env::syncClose : only useful on an application with a single thread");
         auto const result = close();
         return result && drainServerIo(timeout);
     }
@@ -515,7 +514,7 @@ public:
     {
         XRPL_ASSERT(
             app().getNumberOfThreads() == 1,
-            "disconnectClient() is only useful on an application with a single "
+            "xrpl::test::jtx::Env::disconnectClient : only useful on an application with a single "
             "thread");
 
         bundle_.client->disconnect();
@@ -702,15 +701,17 @@ public:
     /**
      * Return an account root.
      * @return empty if the account does not exist.
+     * @note "le" stands for "ledger entry".
      */
-    [[nodiscard]] SLE::const_pointer
+    [[nodiscard]] SLE::ConstPointer
     le(Account const& account) const;
 
     /**
      * Return a ledger entry.
      * @return empty if the ledger entry does not exist
+     * @note "le" stands for "ledger entry".
      */
-    [[nodiscard]] SLE::const_pointer
+    [[nodiscard]] SLE::ConstPointer
     le(Keylet const& k) const;
 
     /**
@@ -875,13 +876,13 @@ public:
     tx() const;
 
     void
-    enableFeature(uint256 const feature);
+    enableFeature(UInt256 const feature);
 
     void
-    disableFeature(uint256 const feature);
+    disableFeature(UInt256 const feature);
 
     [[nodiscard]] bool
-    enabled(uint256 feature) const
+    enabled(UInt256 feature) const
     {
         return current()->rules().enabled(feature);
     }
@@ -900,9 +901,9 @@ private:
     [[nodiscard]] bool
     drainServerIo(std::chrono::steady_clock::duration timeout)
     {
-        auto barrier = std::make_shared<std::promise<void>>();
-        auto future = barrier->get_future();
-        boost::asio::post(app().getIOContext(), [barrier]() { barrier->set_value(); });
+        auto const barrier = std::make_shared<std::promise<void>>();
+        auto const future = barrier->get_future();
+        boost::asio::post(app().getIOContext(), [barrier] { barrier->set_value(); });
         return future.wait_for(timeout) == std::future_status::ready;
     }
 
@@ -1002,7 +1003,7 @@ public:
 protected:
     int trace_ = 0;
     TestStopwatch stopwatch_;
-    uint256 txid_;
+    UInt256 txid_;
     TER ter_ = tesSUCCESS;
     bool parseFailureExpected_ = false;
     unsigned retries_ = 5;
@@ -1047,7 +1048,6 @@ protected:
         (fN(*this, jt), ...);
     }
 
-    // Map of account IDs to Account
     std::unordered_map<AccountID, Account> map_;
 };
 

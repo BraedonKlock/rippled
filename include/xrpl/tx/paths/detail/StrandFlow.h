@@ -1,12 +1,17 @@
 #pragma once
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/PaymentSandbox.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
@@ -14,12 +19,12 @@
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/QualityFunction.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
-#include <xrpl/tx/paths/Flow.h>
+#include <xrpl/tx/paths/OfferStream.h>
 #include <xrpl/tx/paths/detail/FlatSets.h>
-#include <xrpl/tx/paths/detail/FlowDebugInfo.h>
 #include <xrpl/tx/paths/detail/Steps.h>
 #include <xrpl/tx/transactors/dex/AMMContext.h>
 
@@ -30,7 +35,6 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -49,7 +53,7 @@ struct StrandResult
     TInAmt in = beast::kZero;                      ///< Currency amount in
     TOutAmt out = beast::kZero;                    ///< Currency amount out
     std::optional<PaymentSandbox> sandbox;         ///< Resulting Sandbox state
-    boost::container::flat_set<uint256> ofrsToRm;  ///< Offers to remove
+    boost::container::flat_set<UInt256> ofrsToRm;  ///< Offers to remove
     // Num offers consumed or partially consumed (includes expired and unfunded
     // offers)
     std::uint32_t ofrsUsed = 0;
@@ -68,7 +72,7 @@ struct StrandResult
         TInAmt const& in,
         TOutAmt const& out,
         PaymentSandbox&& sandbox,
-        boost::container::flat_set<uint256> ofrsToRemoveMember,
+        boost::container::flat_set<UInt256> ofrsToRemoveMember,
         bool inactive)
         : success(true)
         , in(in)
@@ -80,8 +84,14 @@ struct StrandResult
     {
     }
 
-    StrandResult(Strand const& strand, boost::container::flat_set<uint256> ofrsToRemoveMember)
-        : ofrsToRm(std::move(ofrsToRemoveMember)), ofrsUsed(offersUsed(strand))
+    // A failed strand still reports inactive steps, so that a strand which
+    // hit a step's offer limit without filling is not run again.
+    StrandResult(Strand const& strand, boost::container::flat_set<UInt256> ofrsToRemoveMember)
+        : ofrsToRm(std::move(ofrsToRemoveMember))
+        , ofrsUsed(offersUsed(strand))
+        , inactive(std::any_of(strand.begin(), strand.end(), [](std::unique_ptr<Step> const& step) {
+            return step->inactive();
+        }))
     {
     }
 };
@@ -113,7 +123,7 @@ flow(
         return {};
     }
 
-    boost::container::flat_set<uint256> ofrsToRm;
+    boost::container::flat_set<UInt256> ofrsToRm;
 
     if (isDirectXrpToXrp<TInAmt, TOutAmt>(strand))
     {
@@ -307,7 +317,7 @@ struct FlowResult
     TInAmt in = beast::kZero;
     TOutAmt out = beast::kZero;
     std::optional<PaymentSandbox> sandbox;
-    boost::container::flat_set<uint256> removableOffers;
+    boost::container::flat_set<UInt256> removableOffers;
     TER ter = temUNKNOWN;
 
     FlowResult() = default;
@@ -316,7 +326,7 @@ struct FlowResult
         TInAmt const& in,
         TOutAmt const& out,
         PaymentSandbox&& sandbox,
-        boost::container::flat_set<uint256> ofrsToRm)
+        boost::container::flat_set<UInt256> ofrsToRm)
         : in(in)
         , out(out)
         , sandbox(std::move(sandbox))
@@ -325,7 +335,7 @@ struct FlowResult
     {
     }
 
-    FlowResult(TER ter, boost::container::flat_set<uint256> ofrsToRm)
+    FlowResult(TER ter, boost::container::flat_set<UInt256> ofrsToRm)
         : removableOffers(std::move(ofrsToRm)), ter(ter)
     {
     }
@@ -334,7 +344,7 @@ struct FlowResult
         TER ter,
         TInAmt const& in,
         TOutAmt const& out,
-        boost::container::flat_set<uint256> ofrsToRm)
+        boost::container::flat_set<UInt256> ofrsToRm)
         : in(in), out(out), removableOffers(std::move(ofrsToRm)), ter(ter)
     {
     }
@@ -373,7 +383,7 @@ qualityUpperBound(ReadView const& v, Strand const& strand)
  * increases quality of AMM steps, increasing the strand's composite
  * quality as the result.
  */
-template <typename TOutAmt>
+template <StepAmount TOutAmt>
 inline TOutAmt
 limitOut(
     ReadView const& v,
@@ -407,25 +417,33 @@ limitOut(
     if (!qf || qf->isConst())
         return remainingOut;
 
-    auto const out = [&]() {
+    auto const out = [&] {
         auto const out = qf->outFromAvgQ(limitQuality);
         if (!out)
             return remainingOut;
-        if constexpr (std::is_same_v<TOutAmt, XRPAmount>)
+        if constexpr (std::is_same_v<TOutAmt, XRPAmount> || std::is_same_v<TOutAmt, MPTAmount>)
         {
-            return XRPAmount{*out};
+            auto const roundedOut = TOutAmt{*out};
+            // Integral outputs that round above the continuous target can
+            // realize worse average quality than the requested limit. Keep the
+            // default rounded value when it still satisfies the limit, since it
+            // is the largest matching offer; otherwise round down.
+            if (v.rules().enabled(featureMPTokensV2) && roundedOut > *out &&
+                !qf->satisfiesAvgQ(limitQuality, roundedOut))
+            {
+                NumberRoundModeGuard const g(Number::RoundingMode::Downward);
+                return TOutAmt{*out};
+            }
+            return roundedOut;
         }
         else if constexpr (std::is_same_v<TOutAmt, IOUAmount>)
         {
             return IOUAmount{*out};
         }
-        else if constexpr (std::is_same_v<TOutAmt, MPTAmount>)
-        {
-            return MPTAmount{*out};
-        }
         else
         {
-            return STAmount{remainingOut.asset(), out->mantissa(), out->exponent()};
+            static constexpr bool kAlwaysFalse = !std::is_same_v<TOutAmt, TOutAmt>;
+            static_assert(kAlwaysFalse, "Unhandled StepAmount type");
         }
     }();
     // A tiny difference could be due to the round off
@@ -434,6 +452,74 @@ limitOut(
     return std::min(out, remainingOut);
 };
 /** @endcond */
+
+/** @cond INTERNAL */
+/* Return true if an offer that a strand marked for removal may be removable
+   only because of the passes already taken, which are in view and not in
+   baseView. That is the case if the owner's funds for the offer's TakerGets
+   differ between the two views. It is also the case if the owner is
+   authorized for an LPToken's pool assets in baseView and not in view. The
+   funds are read the way OfferStream reads them. An expired offer is
+   removable whatever the funds are. An offer that is not in baseView reports
+   false.
+
+   A strand does not report why it marked an offer. An offer marked for
+   another reason that does not depend on funds (bad amount, deep freeze,
+   domain, authorization, overflow) also reports true if the funds differ. A
+   failed payment then leaves it for the next transaction that reaches it.
+ */
+inline bool
+isRemovalCausedByPriorPasses(
+    ReadView const& baseView,
+    ReadView const& view,
+    uint256 const& offerKey,
+    beast::Journal j)
+{
+    // The only caller is already gated, but the check is cheap and makes the
+    // gate obvious without tracing every caller.
+    if (!view.rules().enabled(fixCleanup3_5_0))
+        return false;
+
+    auto const offerSle = baseView.read(keylet::offer(offerKey));
+    if (!offerSle)
+        return false;  // LCOV_EXCL_LINE
+    if (hasExpired(baseView, (*offerSle)[~sfExpiration]))
+        return false;
+    AccountID const owner = (*offerSle)[sfAccount];
+    STAmount const takerGets = (*offerSle)[sfTakerGets];
+    if (offerOwnerFunds(baseView, owner, takerGets, j) !=
+        offerOwnerFunds(view, owner, takerGets, j))
+        return true;
+
+    auto const lpTokenAuthorized = [&](ReadView const& v, STAmount const& amount) {
+        return !amount.holds<Issue>() || isXRP(amount) ||
+            isTesSuccess(checkLPTokenAuthorization(v, owner, amount.get<Issue>()));
+    };
+    auto const lostAuth = [&](STAmount const& amount) {
+        return lpTokenAuthorized(baseView, amount) && !lpTokenAuthorized(view, amount);
+    };
+    return lostAuth(takerGets) || lostAuth((*offerSle)[sfTakerPays]);
+}
+/** @endcond */
+
+/**
+ * Add the offers that any step of the strands removed because the taker
+ * crossed its own offer.
+ *
+ * @param strands strands of one flow call
+ * @param offers collection the offers are added to
+ */
+inline void
+addSelfCrossedOffers(
+    std::vector<Strand> const& strands,
+    boost::container::flat_set<UInt256>& offers)
+{
+    for (auto const& strand : strands)
+    {
+        for (auto const& step : strand)
+            step->addSelfCrossedOffers(offers);
+    }
+}
 
 /** @cond INTERNAL */
 /* Track the non-dry strands
@@ -568,7 +654,6 @@ public:
  * @param sendMaxST If present, the maximum STAmount to send
  * @param j Journal to write journal messages to
  * @param ammContext counts iterations with AMM offers
- * @param flowDebugInfo If pointer is non-null, write flow debug info here
  * @return Actual amount in and out from the strands, errors, and payment
  * sandbox
  */
@@ -583,8 +668,7 @@ flow(
     std::optional<Quality> const& limitQuality,
     std::optional<STAmount> const& sendMaxST,
     beast::Journal j,
-    AMMContext& ammContext,
-    path::detail::FlowDebugInfo* flowDebugInfo = nullptr)
+    AMMContext& ammContext)
 {
     // Used to track the strand that offers the best quality (output/input
     // ratio)
@@ -637,16 +721,28 @@ flow(
     boost::container::flat_multiset<TOutAmt> savedOuts;
     savedOuts.reserve(maxTries);
 
-    auto sum = [](auto const& col) {
+    // Returns std::nullopt if the aggregate overflows; callers treat that as a
+    // dry path.
+    bool const fix350Enabled = sb.rules().enabled(fixCleanup3_5_0);
+    auto const sum =
+        [fix350Enabled](auto const& col) -> std::optional<std::decay_t<decltype(*col.begin())>> {
         using TResult = std::decay_t<decltype(*col.begin())>;
         if (col.empty())
             return TResult{beast::kZero};
-        return std::accumulate(col.begin() + 1, col.end(), *col.begin());
+        TResult total = *col.begin();
+        for (auto it = col.begin() + 1; it != col.end(); ++it)
+        {
+            auto const next = checkedStepAddOpt(total, *it, fix350Enabled);
+            if (!next)
+                return std::nullopt;
+            total = *next;
+        }
+        return total;
     };
 
     // These offers only need to be removed if the payment is not
     // successful
-    boost::container::flat_set<uint256> ofrsToRmOnFail;
+    boost::container::flat_set<UInt256> ofrsToRmOnFail;
 
     while (remainingOut > beast::kZero && (!remainingIn || *remainingIn > beast::kZero))
     {
@@ -661,7 +757,7 @@ flow(
         ammContext.setMultiPath(activeStrands.size() > 1);
 
         // Limit only if one strand and limitQuality
-        auto const limitRemainingOut = [&]() {
+        auto const limitRemainingOut = [&] {
             if (activeStrands.size() == 1 && limitQuality)
             {
                 if (auto const strand = activeStrands.get(0))
@@ -671,10 +767,15 @@ flow(
         }();
         auto const adjustedRemOut = limitRemainingOut != remainingOut;
 
-        boost::container::flat_set<uint256> ofrsToRm;
+        boost::container::flat_set<UInt256> ofrsToRm;
         std::optional<BestStrand> best;
-        if (flowDebugInfo)
-            flowDebugInfo->newLiquidityPass();
+        // A strand ranked by unusable offers at a book tip consumes nothing
+        // (see BookStep::forEachOffer). The pass ends without a fill, those
+        // offers are removed, and the next pass ranks the strands again. A
+        // pass that starts over the offer budget may still fill, but it does
+        // not rank the strands again, so at most one pass runs over budget.
+        bool const budgetLeft = offersConsidered < maxOffersToConsider;
+        bool retried = false;
         for (size_t strandIndex = 0, sie = activeStrands.size(); strandIndex != sie; ++strandIndex)
         {
             Strand const* strand = activeStrands.get(strandIndex);
@@ -701,10 +802,21 @@ flow(
             offersConsidered += f.ofrsUsed;
 
             if (!f.success || f.out == beast::kZero)
+            {
+                // With more than one strand, a strand that removed offers
+                // but filled nothing may have been ranked by a tip it could
+                // not fill. Rank again before treating it as dry. Every such
+                // pass removes an offer, so this terminates.
+                if (ammContext.multiPath() && budgetLeft && !f.inactive && !f.ofrsToRm.empty() &&
+                    fix350Enabled)
+                {
+                    JLOG(j.trace()) << "Unusable tip, strands ranked again next pass";
+                    activeStrands.pushRemainingCurToNext(strandIndex);
+                    retried = true;
+                    break;
+                }
                 continue;
-
-            if (flowDebugInfo)
-                flowDebugInfo->pushLiquiditySrc(EitherAmount(f.in), EitherAmount(f.out));
+            }
 
             XRPL_ASSERT(
                 f.out <= remainingOut && f.sandbox && (!remainingIn || f.in <= *remainingIn),
@@ -734,20 +846,30 @@ flow(
             break;
         }
 
-        bool const shouldBreak = !best || offersConsidered >= maxOffersToConsider;
+        // A retried pass fills nothing, so neither the dry check nor the offer
+        // cap ends the payment on it. The next pass cannot retry once the
+        // budget is spent (see budgetLeft), so the cap ends the payment there.
+        bool const shouldBreak = !retried && (!best || offersConsidered >= maxOffersToConsider);
+
+        // The strands of this pass judged offers "found unfunded" against sb.
+        // Once a pass was taken, sb no longer holds the balances the payment
+        // started with, and the offers removed below are checked.
+        bool const checkFunds = !savedOuts.empty() && fix350Enabled;
 
         if (best)
         {
             savedIns.insert(best->in);
             savedOuts.insert(best->out);
-            remainingOut = outReq - sum(savedOuts);
+            auto const sumOut = sum(savedOuts);
+            if (!sumOut)
+                return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+            remainingOut = outReq - *sumOut;
             if (sendMax)
-                remainingIn = *sendMax - sum(savedIns);
-
-            if (flowDebugInfo)
             {
-                flowDebugInfo->pushPass(
-                    EitherAmount(best->in), EitherAmount(best->out), activeStrands.size());
+                auto const sumIn = sum(savedIns);
+                if (!sumIn)
+                    return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+                remainingIn = *sendMax - *sumIn;
             }
 
             JLOG(j.trace()) << "Best path: in: " << to_string(best->in)
@@ -757,7 +879,7 @@ flow(
             best->sb.apply(sb);
             ammContext.update();
         }
-        else
+        else if (!retried)
         {
             JLOG(j.trace()) << "All strands dry.";
         }
@@ -765,11 +887,43 @@ flow(
         best.reset();  // view in best must be destroyed before modifying base view
         if (!ofrsToRm.empty())
         {
-            setUnion(ofrsToRmOnFail, ofrsToRm);
+            // With fixCleanup3_6_0, a self-crossed offer is removed only
+            // because of this transaction, so its removal is not persistent.
+            bool const fix360Enabled = sb.rules().enabled(fixCleanup3_6_0);
+            boost::container::flat_set<UInt256> selfCrossed;
+            if (fix360Enabled)
+                addSelfCrossedOffers(strands, selfCrossed);
+
             for (auto const& o : ofrsToRm)
             {
-                if (auto ok = sb.peek(keylet::offer(o)))
-                    offerDelete(sb, ok, j);
+                // If a pass changed the owner's funds, the offer may be
+                // unfunded only because of a pass that a failed payment
+                // rolls back, so it is removed only on success. A
+                // PaymentSandbox defers credits, so funds a pass took are
+                // never seen restored and sb can be read at any later time.
+                bool const keepOnFail =
+                    !checkFunds || !isRemovalCausedByPriorPasses(baseView, sb, o, j);
+                if (keepOnFail)
+                    ofrsToRmOnFail.insert(o);
+
+                // With fixCleanup3_6_0, the transactor erases the persistent
+                // entries again after a tec reset, so only a removal that does
+                // not depend on this transaction is persistent.
+                bool const persistent = !fix360Enabled || (keepOnFail && !selfCrossed.contains(o));
+                if (auto const ok = sb.peek(keylet::offer(o)))
+                {
+                    offerDelete(
+                        sb,
+                        ok,
+                        j,
+                        {.eraseMode = persistent ? EraseMode::Persistent : EraseMode::Normal});
+                }
+                else if (persistent)
+                {
+                    // An applied strand sandbox already erased the offer, so
+                    // only record its key.
+                    sb.markPersistent(o);
+                }
             }
         }
 
@@ -777,8 +931,12 @@ flow(
             break;
     }
 
-    auto const actualOut = sum(savedOuts);
-    auto const actualIn = sum(savedIns);
+    auto const actualOutOpt = sum(savedOuts);
+    auto const actualInOpt = sum(savedIns);
+    if (!actualOutOpt || !actualInOpt)
+        return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+    auto const actualOut = *actualOutOpt;
+    auto const actualIn = *actualInOpt;
 
     JLOG(j.trace()) << "Total flow: in: " << to_string(actualIn)
                     << " out: " << to_string(actualOut);
@@ -788,13 +946,10 @@ flow(
      *   TakerPays. We reverse pays and gets because during crossing
      *   we are taking, therefore the owner must deliver the full TakerPays and
      *   the entire TakerGets doesn't have to be spent.
-     *   Pre-fixFillOrKill amendment code fails if the entire TakerGets
-     *   is not spent. fixFillOrKill addresses this issue.
      * 2. If tfSell is also set then the owner must spend the entire TakerGets
      *   even if it means obtaining more than TakerPays. Since the pays and gets
      *   are reversed, the owner must send the entire TakerGets.
      */
-    bool const fillOrKillEnabled = baseView.rules().enabled(fixFillOrKill);
 
     if (actualOut != outReq)
     {
@@ -810,13 +965,9 @@ flow(
         }
         if (!partialPayment)
         {
-            // If we're offerCrossing a !partialPayment, then we're handling tfFillOrKill.
-            // Pre-fixFillOrKill amendment:
-            //   That case is handled below; not here.
-            // fixFillOrKill amendment:
-            //   That case is handled here if tfSell is also not set; i.e, case 1.
-            if (offerCrossing == OfferCrossing::No ||
-                (fillOrKillEnabled && offerCrossing != OfferCrossing::Sell))
+            // If partialPayment is false, the caller requires full outReq (payments, or FillOrKill
+            // offers).
+            if (offerCrossing != OfferCrossing::Sell)
             {
                 return {tecPATH_PARTIAL, actualIn, actualOut, std::move(ofrsToRmOnFail)};
             }
@@ -826,16 +977,10 @@ flow(
             return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
         }
     }
-    if (offerCrossing != OfferCrossing::No &&
-        (!partialPayment && (!fillOrKillEnabled || offerCrossing == OfferCrossing::Sell)))
+    if (!partialPayment && offerCrossing == OfferCrossing::Sell)
     {
         // If we're offer crossing and partialPayment is *not* true, then
-        // we're handling a FillOrKill offer.  In this case remainingIn must
-        // be zero (all funds must be consumed) or else we kill the offer.
-        // Pre-fixFillOrKill amendment:
-        //   Handles both cases 1. and 2.
-        // fixFillOrKill amendment:
-        //   Handles 2. 1. is handled above and falls through for tfSell.
+        // we're handling a FillOrKill offer.
         XRPL_ASSERT(remainingIn, "xrpl::flow : nonzero remainingIn");
         if (remainingIn && *remainingIn != beast::kZero)
             return {tecPATH_PARTIAL, actualIn, actualOut, std::move(ofrsToRmOnFail)};

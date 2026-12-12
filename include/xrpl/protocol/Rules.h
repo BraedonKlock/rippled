@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/protocol/STVector256.h>
@@ -18,7 +19,7 @@ namespace xrpl {
  * @param resultIfNoRules What to return if called from outside a Transactor context.
  */
 bool
-isFeatureEnabled(uint256 const& feature, bool resultIfNoRules);
+isFeatureEnabled(UInt256 const& feature, bool resultIfNoRules);
 
 /**
  * Check whether a feature is enabled in the current ledger rules
@@ -29,7 +30,7 @@ isFeatureEnabled(uint256 const& feature, bool resultIfNoRules);
  * a Transactor context
  */
 bool
-isFeatureEnabled(uint256 const& feature);
+isFeatureEnabled(UInt256 const& feature);
 
 class DigestAwareReadView;
 
@@ -64,7 +65,7 @@ public:
      * These are the rules reflected by
      * the genesis ledger.
      */
-    explicit Rules(std::unordered_set<uint256, beast::Uhash<>> const& presets);
+    explicit Rules(std::unordered_set<UInt256, beast::Uhash<>> const& presets);
 
 private:
     // Allow a friend function to construct Rules.
@@ -74,14 +75,14 @@ private:
     friend Rules
     makeRulesGivenLedger(
         DigestAwareReadView const& ledger,
-        std::unordered_set<uint256, beast::Uhash<>> const& presets);
+        std::unordered_set<UInt256, beast::Uhash<>> const& presets);
 
     Rules(
-        std::unordered_set<uint256, beast::Uhash<>> const& presets,
-        std::optional<uint256> const& digest,
+        std::unordered_set<UInt256, beast::Uhash<>> const& presets,
+        std::optional<UInt256> const& digest,
         STVector256 const& amendments);
 
-    [[nodiscard]] std::unordered_set<uint256, beast::Uhash<>> const&
+    [[nodiscard]] std::unordered_set<UInt256, beast::Uhash<>> const&
     presets() const;
 
 public:
@@ -89,7 +90,7 @@ public:
      * Returns `true` if a feature is enabled.
      */
     [[nodiscard]] bool
-    enabled(uint256 const& feature) const;
+    enabled(UInt256 const& feature) const;
 
     /**
      * Returns `true` if two rule sets are identical.
@@ -98,9 +99,6 @@ public:
      */
     bool
     operator==(Rules const&) const;
-
-    bool
-    operator!=(Rules const& other) const;
 };
 
 std::optional<Rules> const&
@@ -115,7 +113,8 @@ setCurrentTransactionRules(std::optional<Rules> r);
 class CurrentTransactionRulesGuard
 {
 public:
-    explicit CurrentTransactionRulesGuard(Rules r) : saved_(getCurrentTransactionRules())
+    explicit CurrentTransactionRulesGuard(Rules r)
+        : saved_(getCurrentTransactionRules()), scaleGuard_(Number::getMantissaScale())
     {
         setCurrentTransactionRules(std::move(r));
     }
@@ -123,6 +122,9 @@ public:
     ~CurrentTransactionRulesGuard()
     {
         setCurrentTransactionRules(saved_);
+        // Setting the rules also sets the mantissa scale. scaleGuard_ is destroyed after this body
+        // and restores the scale that was active before this guard, which an outer
+        // NumberMantissaScaleGuard may have chosen.
     }
 
     CurrentTransactionRulesGuard() = delete;
@@ -132,9 +134,8 @@ public:
 
 private:
     std::optional<Rules> saved_;
+    NumberMantissaScaleGuard scaleGuard_;
 };
-
-class NumberMantissaScaleGuard;
 
 bool
 useRulesGuards(Rules const& rules);

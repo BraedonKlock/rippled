@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -16,10 +17,12 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 
@@ -81,7 +84,7 @@ void
 ApplyStateTable::visit(
     ReadView const& to,
     std::function<
-        void(uint256 const& key, bool isDelete, SLE::const_ref before, SLE::const_ref after)> const&
+        void(UInt256 const& key, bool isDelete, SLE::ConstRef before, SLE::ConstRef after)> const&
         func) const
 {
     for (auto& item : items_)
@@ -106,13 +109,13 @@ ApplyStateTable::visit(
     }
 }
 
-std::optional<TxMeta>
+ApplyOutcome
 ApplyStateTable::apply(
     OpenView& to,
     STTx const& tx,
     TER ter,
     std::optional<STAmount> const& deliver,
-    std::optional<uint256 const> const& parentBatchId,
+    std::optional<UInt256 const> const& parentBatchId,
     bool isDryRun,
     beast::Journal j)
 {
@@ -120,7 +123,7 @@ ApplyStateTable::apply(
     auto const sTx = std::make_shared<Serializer>();
     tx.add(*sTx);
     std::shared_ptr<Serializer> sMeta;
-    std::optional<TxMeta> metadata;
+    ApplyOutcome outcome;
     if (!to.open() || isDryRun)
     {
         TxMeta meta(tx.getTransactionID(), to.seq());
@@ -129,7 +132,7 @@ ApplyStateTable::apply(
         meta.setParentBatchID(parentBatchId);
 
         Mods newMod;
-        for (auto& item : items_)
+        for (auto const& item : items_)
         {
             SField const* type = nullptr;
             switch (item.second.first)
@@ -148,7 +151,7 @@ ApplyStateTable::apply(
                     break;
             }
             auto const origNode = to.read(keylet::unchecked(item.first));
-            auto curNode = item.second.second;
+            auto const curNode = item.second.second;
             if ((type == &sfModifiedNode) && (*curNode == *origNode))
                 continue;
             std::uint16_t const nodeType = curNode ? curNode->getFieldU16(sfLedgerEntryType)
@@ -255,6 +258,20 @@ ApplyStateTable::apply(
             }
         }
 
+        sMeta = std::make_shared<Serializer>();
+        meta.addRaw(*sMeta, ter, to.txCount());
+
+        // A transaction entry cannot hold metadata longer than
+        // Serializer::kMaxValueOfLengthFor3ByteHeader bytes.
+        if (sMeta->getDataLength() > Serializer::kMaxValueOfLengthFor3ByteHeader)
+        {
+            JLOG(j.debug()) << "Transaction " << tx.getTransactionID()
+                            << " metadata is too large to record: " << sMeta->getDataLength()
+                            << " bytes";
+            outcome.metaDataTooLarge = true;
+            return outcome;
+        }
+
         if (!isDryRun)
         {
             // add any new modified nodes to the modification set
@@ -262,22 +279,21 @@ ApplyStateTable::apply(
                 to.rawReplace(mod.second);
         }
 
-        sMeta = std::make_shared<Serializer>();
-        meta.addRaw(*sMeta, ter, to.txCount());
-
         // VFALCO For diagnostics do we want to show
         //        metadata even when the base view is open?
         JLOG(j.trace()) << "metadata " << meta.getJson(JsonOptions::Values::None);
 
-        metadata = meta;
+        outcome.metadata = std::move(meta);
     }
 
     if (!isDryRun)
     {
         to.rawTxInsert(tx.getTransactionID(), sTx, sMeta);
+        if (isTesSuccess(ter) && tx.getTxnType() == ttBATCH)
+            to.addInnerTxCount(tx.getFieldArray(sfRawTransactions).size());
         apply(to);
     }
-    return metadata;
+    return outcome;
 }
 
 //---
@@ -303,22 +319,70 @@ ApplyStateTable::exists(ReadView const& base, Keylet const& k) const
 }
 
 auto
-ApplyStateTable::succ(
-    ReadView const& base,
-    key_type const& key,
-    std::optional<key_type> const& last) const -> std::optional<key_type>
+ApplyStateTable::succ(ReadView const& base, Key const& key, std::optional<Key> const& last) const
+    -> std::optional<Key>
 {
-    std::optional<key_type> next = key;
-    items_t::const_iterator iter;
-    // Find base successor that is
-    // not also deleted in our list
+    std::optional<Key> next = key;
+    ItemsT::const_iterator iter;
+
+    // If a run of erased base keys starting at `k` has already been proven and
+    // memoized, return its end so the walk can jump past it in one step.
+    auto const skipKnownErasedRun = [this](Key const& k) -> std::optional<Key> {
+        if (auto const run = erasedRuns_.find(k); run != erasedRuns_.end())
+            return run->second;
+        return std::nullopt;
+    };
+
+    // Find the base successor that is not also deleted in our list. Erased base
+    // keys are skipped; a contiguous run of them is memoized in erasedRuns_ so
+    // repeated walks over a directory being deleted stay linear, not quadratic.
+    std::optional<Key> firstErased;
+    std::optional<Key> lastErased;
+    [[maybe_unused]] bool memoJumped = false;
     do
     {
         next = base.succ(*next, last);
         if (!next)
             break;
         iter = items_.find(*next);
-    } while (iter != items_.end() && iter->second.first == Action::Erase);
+        if (iter == items_.end() || iter->second.first != Action::Erase)
+            break;
+        // The item is erased, see if it's been memoized.
+        if (!firstErased)
+            firstErased = *next;
+        lastErased = *next;
+        if (auto const runEnd = skipKnownErasedRun(*next))
+        {
+            next = runEnd;
+            lastErased = runEnd;
+            memoJumped = true;
+        }
+    } while (true);
+#ifndef NDEBUG
+    // Debug self-check: when the memo was used to jump a run, the memoized
+    // result must match a plain one-at-a-time walk over erased keys, so a stale
+    // memo entry fails here instead of silently returning the wrong key. Only
+    // run it when a jump happened; without a jump the memoized walk is the plain
+    // walk, and the check would just double the base lookups at every stacked
+    // view.
+    if (memoJumped)
+    {
+        std::optional<Key> verify = key;
+        do
+        {
+            verify = base.succ(*verify, last);
+            if (!verify)
+                break;
+            auto const vit = items_.find(*verify);
+            if (vit == items_.end() || vit->second.first != Action::Erase)
+                break;
+        } while (true);
+        XRPL_ASSERT(
+            verify == next, "xrpl::detail::ApplyStateTable::succ : memo matches plain walk");
+    }
+#endif
+    if (firstErased && lastErased && *lastErased != *firstErased)
+        erasedRuns_[*firstErased] = *lastErased;
     // Find non-deleted successor in our list
     for (iter = items_.upper_bound(key); iter != items_.end(); ++iter)
     {
@@ -337,7 +401,7 @@ ApplyStateTable::succ(
     return next;
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 ApplyStateTable::read(ReadView const& base, Keylet const& k) const
 {
     auto const iter = items_.find(k.key);
@@ -359,7 +423,7 @@ ApplyStateTable::read(ReadView const& base, Keylet const& k) const
     return sle;
 }
 
-SLE::pointer
+SLE::Pointer
 ApplyStateTable::peek(ReadView const& base, Keylet const& k)
 {
     auto iter = items_.lower_bound(k.key);
@@ -394,7 +458,7 @@ ApplyStateTable::peek(ReadView const& base, Keylet const& k)
 }
 
 void
-ApplyStateTable::erase(ReadView const& base, SLE::ref sle)
+ApplyStateTable::erase(ReadView const& base, SLE::Ref sle)
 {
     auto const iter = items_.find(sle->key());
     if (iter == items_.end())
@@ -418,7 +482,7 @@ ApplyStateTable::erase(ReadView const& base, SLE::ref sle)
 }
 
 void
-ApplyStateTable::rawErase(ReadView const& base, SLE::ref sle)
+ApplyStateTable::rawErase(ReadView const& base, SLE::Ref sle)
 {
     using namespace std;
     auto const result = items_.emplace(
@@ -443,7 +507,7 @@ ApplyStateTable::rawErase(ReadView const& base, SLE::ref sle)
 }
 
 void
-ApplyStateTable::insert(ReadView const& base, SLE::ref sle)
+ApplyStateTable::insert(ReadView const& base, SLE::Ref sle)
 {
     auto const iter = items_.lower_bound(sle->key());
     if (iter == items_.end() || iter->first != sle->key())
@@ -466,6 +530,9 @@ ApplyStateTable::insert(ReadView const& base, SLE::ref sle)
         case Action::Modify:
             Throw<std::logic_error>("ApplyStateTable::insert: already modified");
         case Action::Erase:
+            // Bringing a previously erased key back to life invalidates any
+            // cached erased-run that might span it.
+            erasedRuns_.clear();
             break;
     }
     item.first = Action::Modify;
@@ -473,7 +540,7 @@ ApplyStateTable::insert(ReadView const& base, SLE::ref sle)
 }
 
 void
-ApplyStateTable::replace(ReadView const& base, SLE::ref sle)
+ApplyStateTable::replace(ReadView const& base, SLE::Ref sle)
 {
     auto const iter = items_.lower_bound(sle->key());
     if (iter == items_.end() || iter->first != sle->key())
@@ -502,7 +569,7 @@ ApplyStateTable::replace(ReadView const& base, SLE::ref sle)
 }
 
 void
-ApplyStateTable::update(ReadView const& base, SLE::ref sle)
+ApplyStateTable::update(ReadView const& base, SLE::Ref sle)
 {
     auto const iter = items_.find(sle->key());
     if (iter == items_.end())
@@ -534,9 +601,9 @@ ApplyStateTable::destroyXRP(XRPAmount const& fee)
 
 // Insert this transaction to the SLE's threading list
 void
-ApplyStateTable::threadItem(TxMeta& meta, SLE::ref sle)
+ApplyStateTable::threadItem(TxMeta& meta, SLE::Ref sle)
 {
-    key_type prevTxID;
+    Key prevTxID;
     LedgerIndex prevLgrID = 0;
 
     if (!sle->thread(meta.getTxID(), meta.getLgrSeq(), prevTxID, prevLgrID))
@@ -550,7 +617,7 @@ ApplyStateTable::threadItem(TxMeta& meta, SLE::ref sle)
         {
             XRPL_ASSERT(
                 node.getFieldIndex(sfPreviousTxnLgrSeq) == -1,
-                "xrpl::ApplyStateTable::threadItem : previous ledger is not "
+                "xrpl::detail::ApplyStateTable::threadItem : previous ledger is not "
                 "set");
             node.setFieldH256(sfPreviousTxnID, prevTxID);
             node.setFieldU32(sfPreviousTxnLgrSeq, prevLgrID);
@@ -558,27 +625,28 @@ ApplyStateTable::threadItem(TxMeta& meta, SLE::ref sle)
 
         XRPL_ASSERT(
             node.getFieldH256(sfPreviousTxnID) == prevTxID,
-            "xrpl::ApplyStateTable::threadItem : previous transaction is a "
+            "xrpl::detail::ApplyStateTable::threadItem : previous transaction is a "
             "match");
         XRPL_ASSERT(
             node.getFieldU32(sfPreviousTxnLgrSeq) == prevLgrID,
-            "xrpl::ApplyStateTable::threadItem : previous ledger is a match");
+            "xrpl::detail::ApplyStateTable::threadItem : previous ledger is a match");
     }
 }
 
-SLE::pointer
-ApplyStateTable::getForMod(ReadView const& base, key_type const& key, Mods& mods, beast::Journal j)
+SLE::Pointer
+ApplyStateTable::getForMod(ReadView const& base, Key const& key, Mods& mods, beast::Journal j)
 {
     {
-        auto miter = mods.find(key);
+        auto const miter = mods.find(key);
         if (miter != mods.end())
         {
-            XRPL_ASSERT(miter->second, "xrpl::ApplyStateTable::getForMod : non-null result");
+            XRPL_ASSERT(
+                miter->second, "xrpl::detail::ApplyStateTable::getForMod : non-null result");
             return miter->second;
         }
     }
     {
-        auto iter = items_.find(key);
+        auto const iter = items_.find(key);
         if (iter != items_.end())
         {
             auto const& item = iter->second;
@@ -597,7 +665,7 @@ ApplyStateTable::getForMod(ReadView const& base, key_type const& key, Mods& mods
             // metadata; fall through and track it in the mods table.
         }
     }
-    auto c = base.read(keylet::unchecked(key));
+    auto const c = base.read(keylet::unchecked(key));
     if (!c)
     {
         // The Destination of an Escrow or a PayChannel may have been
@@ -630,7 +698,8 @@ ApplyStateTable::threadTx(
     }
     // threadItem only applied to AccountRoot
     XRPL_ASSERT(
-        sle->isThreadedType(base.rules()), "xrpl::ApplyStateTable::threadTx : SLE is threaded");
+        sle->isThreadedType(base.rules()),
+        "xrpl::detail::ApplyStateTable::threadTx : SLE is threaded");
     threadItem(meta, sle);
 }
 
@@ -638,7 +707,7 @@ void
 ApplyStateTable::threadOwners(
     ReadView const& base,
     TxMeta& meta,
-    SLE::const_ref sle,
+    SLE::ConstRef sle,
     Mods& mods,
     beast::Journal j)
 {

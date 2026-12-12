@@ -1,3 +1,4 @@
+// cspell:words qdtext
 #pragma once
 
 #include <boost/beast/http/message.hpp>
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace beast::rfc2616 {
@@ -82,7 +84,7 @@ trimRight(String const& s)
 {
     using std::begin;
     using std::end;
-    auto first(begin(s));
+    auto const first(begin(s));
     auto last(end(s));
     last = trimRight(first, last);
     return {first, last};
@@ -107,12 +109,12 @@ Result
 split(FwdIt first, FwdIt last, Char delim)
 {
     using namespace detail;
-    using string = Result::value_type;
+    using String = Result::value_type;
 
     Result result;
 
     FwdIt iter = first;
-    string e;
+    String e;
     while (iter != last)
     {
         if (*iter == '"')
@@ -186,7 +188,7 @@ splitCommas(FwdIt first, FwdIt last)
 
 template <class Result = std::vector<std::string>>
 Result
-splitCommas(boost::beast::string_view const& s)
+splitCommas(std::string_view s)
 {
     return splitCommas(s.begin(), s.end());
 }
@@ -204,20 +206,27 @@ splitCommas(boost::beast::string_view const& s)
  */
 class ListIterator
 {
-    using iter_type = boost::string_ref::const_iterator;
+    using IterType = boost::string_ref::const_iterator;
 
-    iter_type it_;
-    iter_type end_;
+    IterType it_;
+    IterType end_;
     boost::string_ref value_;
 
 public:
-    using value_type = boost::string_ref;
-    using pointer = value_type const*;
-    using reference = value_type const&;
-    using difference_type = std::ptrdiff_t;
-    using iterator_category = std::forward_iterator_tag;
+    using ValueType = boost::string_ref;
+    using Pointer = ValueType const*;
+    using Reference = ValueType const&;
+    using DifferenceType = std::ptrdiff_t;
+    using IteratorCategory = std::forward_iterator_tag;
 
-    ListIterator(iter_type begin, iter_type end) : it_(begin), end_(end)
+    // Required by std::iterator_traits and boost::iterator_range.
+    // NOLINTBEGIN(readability-identifier-naming)
+    using value_type = ValueType;
+    using difference_type = DifferenceType;
+    using iterator_category = IteratorCategory;
+    // NOLINTEND(readability-identifier-naming)
+
+    ListIterator(IterType begin, IterType end) : it_(begin), end_(end)
     {
         if (it_ != end_)
             increment();
@@ -229,19 +238,13 @@ public:
         return other.it_ == it_ && other.end_ == end_ && other.value_.size() == value_.size();
     }
 
-    bool
-    operator!=(ListIterator const& other) const
-    {
-        return !(*this == other);
-    }
-
-    reference
+    Reference
     operator*() const
     {
         return value_;
     }
 
-    pointer
+    Pointer
     operator->() const
     {
         return &*(*this);

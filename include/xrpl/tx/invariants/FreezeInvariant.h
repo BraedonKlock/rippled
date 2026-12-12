@@ -2,6 +2,7 @@
 
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/STAmount.h>
@@ -11,6 +12,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace xrpl {
@@ -25,7 +27,7 @@ class TransfersNotFrozen
 {
     struct BalanceChange
     {
-        SLE::const_pointer const line;
+        SLE::ConstPointer const line;
         int const balanceChangeSign;
     };
 
@@ -33,43 +35,59 @@ class TransfersNotFrozen
     {
         std::vector<BalanceChange> senders;
         std::vector<BalanceChange> receivers;
+        // Whether the group's account owed the counterparty (i.e. was the
+        // issuer) on at least one of these lines before or after the change.
+        bool hasIssuerLeg = false;
+    };
+
+    // Effective per-endpoint trust-line balance surrounding a change, using
+    // the same zero-substitution logic as calculateEffectiveBalances for
+    // dynamically created/deleted lines. Both fields are from the Low
+    // account's perspective (the storage convention).
+    struct EffectiveBalances
+    {
+        STAmount before;
+        STAmount after;
     };
 
     using ByIssuer = std::map<Issue, IssuerChanges>;
     ByIssuer balanceChanges_;
 
-    std::map<AccountID, SLE::const_pointer const> possibleIssuers_;
+    std::map<AccountID, SLE::ConstPointer const> possibleIssuers_;
 
 public:
     void
-    visitEntry(bool, SLE::const_ref, SLE::const_ref);
+    visitEntry(bool, SLE::ConstRef, SLE::ConstRef);
 
     bool
     finalize(STTx const&, TER const, XRPAmount const, ReadView const&, beast::Journal const&);
 
 private:
     bool
-    isValidEntry(SLE::const_ref before, SLE::const_ref after);
+    isValidEntry(SLE::ConstRef before, SLE::ConstRef after);
 
-    static STAmount
-    calculateBalanceChange(SLE::const_ref before, SLE::const_ref after, bool isDelete);
-
-    void
-    recordBalance(Issue const& issue, BalanceChange change);
+    static EffectiveBalances
+    calculateEffectiveBalances(SLE::ConstRef before, SLE::ConstRef after, bool isDelete);
 
     void
-    recordBalanceChanges(SLE::const_ref after, STAmount const& balanceChange);
+    recordBalance(Issue const& issue, BalanceChange change, bool isIssuerLeg);
 
-    SLE::const_pointer
+    void
+    recordBalanceChanges(SLE::ConstRef after, EffectiveBalances const& balances);
+
+    SLE::ConstPointer
     findIssuer(AccountID const& issuerID, ReadView const& view);
 
     static bool
     validateIssuerChanges(
-        SLE::const_ref issuer,
+        SLE::ConstRef issuer,
         IssuerChanges const& changes,
         STTx const& tx,
         beast::Journal const& j,
-        bool enforce);
+        bool enforce,
+        bool fixOverrideFreeze,
+        bool fixIssuerGrouping,
+        std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts);
 
     static bool
     validateFrozenState(
@@ -78,7 +96,9 @@ private:
         STTx const& tx,
         beast::Journal const& j,
         bool enforce,
-        bool globalFreeze);
+        bool globalFreeze,
+        bool fixOverrideFreeze,
+        std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts);
 };
 
 }  // namespace xrpl

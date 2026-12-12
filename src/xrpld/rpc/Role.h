@@ -58,11 +58,12 @@ bool
 isUnlimited(Role const& role);
 
 /**
- * True if remoteIp is in any of adminIp
+ * True if remoteIp is in any of nets4 or nets6
  *
  * @param remoteIp Remote address for which to search.
- * @param adminIp  List of IP's in which to search.
- * @return Whether remoteIp is in adminIp.
+ * @param nets4 List of IPv4 networks in which to search.
+ * @param nets6 List of IPv6 networks in which to search.
+ * @return Whether remoteIp is in nets4 or nets6.
  */
 bool
 ipAllowed(
@@ -71,6 +72,6 @@ ipAllowed(
     std::vector<boost::asio::ip::network_v6> const& nets6);
 
 std::string_view
-forwardedFor(http_request_type const& request);
+forwardedFor(HttpRequestType const& request);
 
 }  // namespace xrpl

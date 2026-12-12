@@ -61,6 +61,10 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
             return temMALFORMED;
     }
 
+    if (ctx.rules.enabled(fixCleanup3_5_0) && ctx.tx.isFieldPresent(sfPublicKey) &&
+        !ctx.tx.isFieldPresent(sfSignature))
+        return temMALFORMED;
+
     if (auto const sig = ctx.tx[~sfSignature])
     {
         if (!(ctx.tx[~sfPublicKey] && bal))
@@ -80,6 +84,9 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
         if (!publicKeyType(ctx.tx[sfPublicKey]))
             return temMALFORMED;
 
+        if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(ctx.tx[sfPublicKey]))
+            return temMALFORMED;
+
         PublicKey const pk(ctx.tx[sfPublicKey]);
         Serializer msg;
         serializePayChanAuthorization(msg, k.key, authAmt);
@@ -87,7 +94,7 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
             return temBAD_SIGNATURE;
     }
 
-    if (auto const err = credentials::checkFields(ctx.tx, ctx.j); !isTesSuccess(err))
+    if (auto const err = credentials::checkFields(ctx.tx, ctx.rules, ctx.j); !isTesSuccess(err))
         return err;
 
     return tesSUCCESS;
@@ -96,6 +103,22 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
 TER
 PaymentChannelClaim::preclaim(PreclaimContext const& ctx)
 {
+    // Check for weak Ed25519 key stored in the channel ledger object.
+    if (ctx.tx[~sfSignature] && ctx.view.rules().enabled(fixCleanup3_5_0))
+    {
+        Keylet const k(ltPAYCHAN, ctx.tx[sfChannel]);
+        if (auto const slep = ctx.view.read(k))
+        {
+            auto const& storedKey = (*slep)[sfPublicKey];
+            if (isWeakEd25519Key(storedKey))
+                return tecNO_PERMISSION;
+        }
+        else
+        {
+            return tecNO_TARGET;
+        }
+    }
+
     if (!ctx.view.rules().enabled(featureCredentials))
         return Transactor::preclaim(ctx);
 
@@ -142,7 +165,14 @@ PaymentChannelClaim::doApply()
 
         if (ctx_.tx[~sfSignature])
         {
-            PublicKey const pk((*slep)[sfPublicKey]);
+            auto const& storedKey = (*slep)[sfPublicKey];
+            if (!publicKeyType(storedKey))
+            {
+                // A non-key value stored in sfPublicKey should be impossible;
+                // tefBAD_LEDGER prevents this transaction from being broadcast.
+                return TER{tefBAD_LEDGER};
+            }
+            PublicKey const pk(storedKey);
             if (ctx_.tx[sfPublicKey] != pk)
             {
                 return ctx_.view().rules().enabled(fixCleanup3_2_0) ? TER{tecNO_PERMISSION}
@@ -207,7 +237,7 @@ PaymentChannelClaim::doApply()
 }
 
 void
-PaymentChannelClaim::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+PaymentChannelClaim::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
     // No transaction-specific invariants yet (future work).
 }

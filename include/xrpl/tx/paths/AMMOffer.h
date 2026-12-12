@@ -70,7 +70,7 @@ public:
     [[nodiscard]] AccountID const&
     owner() const;
 
-    [[nodiscard]] std::optional<uint256>
+    [[nodiscard]] std::optional<UInt256>
     key() const
     {
         return std::nullopt;
@@ -116,7 +116,7 @@ public:
     {
         return accountSend(
             std::forward<Args>(args)...,
-            SLE::pointer(),
+            SLE::Pointer(),
             WaiveTransferFee::Yes,
             AllowMPTOverflow::Yes);
     }

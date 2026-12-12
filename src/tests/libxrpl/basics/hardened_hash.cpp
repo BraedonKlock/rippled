@@ -17,6 +17,8 @@
 
 namespace xrpl::detail {
 
+namespace {
+
 template <class T>
 class TestUserTypeMember
 {
@@ -59,6 +61,8 @@ public:
     }
 };
 
+}  // namespace
+
 }  // namespace xrpl::detail
 
 //------------------------------------------------------------------------------
@@ -68,18 +72,20 @@ namespace xrpl {
 namespace detail {
 
 template <class T>
-using test_hardened_unordered_set = std::unordered_set<T, HardenedHash<>>;
+using TestHardenedUnorderedSet = std::unordered_set<T, HardenedHash<>>;
 
 template <class T>
-using test_hardened_unordered_map = std::unordered_map<T, int, HardenedHash<>>;
+using TestHardenedUnorderedMap = std::unordered_map<T, int, HardenedHash<>>;
 
 template <class T>
-using test_hardened_unordered_multiset = std::unordered_multiset<T, HardenedHash<>>;
+using TestHardenedUnorderedMultiset = std::unordered_multiset<T, HardenedHash<>>;
 
 template <class T>
-using test_hardened_unordered_multimap = std::unordered_multimap<T, int, HardenedHash<>>;
+using TestHardenedUnorderedMultimap = std::unordered_multimap<T, int, HardenedHash<>>;
 
 }  // namespace detail
+
+namespace {
 
 template <std::size_t Bits, class UInt = std::uint64_t>
 class UnsignedInteger
@@ -98,14 +104,14 @@ private:
     std::array<UInt, kSize> vec_;
 
 public:
-    using value_type = UInt;
+    using ValueType = UInt;
 
     static std::size_t const kBits = Bits;
     static std::size_t const kBytes = kBits / 8;
 
     template <class Int>
     static UnsignedInteger
-    fronumber(Int v)
+    fromNumber(Int v)
     {
         UnsignedInteger result;
         for (std::size_t i(1); i < kSize; ++i)
@@ -128,6 +134,7 @@ public:
 
     template <class Hasher>
     friend void
+    // NOLINTNEXTLINE(readability-identifier-naming)
     hash_append(Hasher& h, UnsignedInteger const& a) noexcept
     {
         using beast::hash_append;
@@ -143,11 +150,13 @@ public:
     }
 };
 
-using sha256_t = UnsignedInteger<256, std::size_t>;
+using Sha256T = UnsignedInteger<256, std::size_t>;
 
 #ifndef __INTELLISENSE__
-static_assert(sha256_t::kBits == 256, "sha256_t must have 256 bits");
+static_assert(Sha256T::kBits == 256, "sha256_t must have 256 bits");
 #endif
+
+}  // namespace
 
 }  // namespace xrpl
 
@@ -155,7 +164,7 @@ static_assert(sha256_t::kBits == 256, "sha256_t must have 256 bits");
 
 namespace xrpl {
 
-class HardenedHashTest : public ::testing::Test
+struct HardenedHashTest : public ::testing::Test
 {
 public:
     template <class T>
@@ -218,10 +227,10 @@ TEST_F(HardenedHashTest, user_types)
 
 TEST_F(HardenedHashTest, containers)
 {
-    checkContainer<detail::test_hardened_unordered_set>();
-    checkContainer<detail::test_hardened_unordered_map>();
-    checkContainer<detail::test_hardened_unordered_multiset>();
-    checkContainer<detail::test_hardened_unordered_multimap>();
+    checkContainer<detail::TestHardenedUnorderedSet>();
+    checkContainer<detail::TestHardenedUnorderedMap>();
+    checkContainer<detail::TestHardenedUnorderedMultiset>();
+    checkContainer<detail::TestHardenedUnorderedMultimap>();
 }
 
 }  // namespace xrpl

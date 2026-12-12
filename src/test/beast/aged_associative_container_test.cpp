@@ -1,3 +1,4 @@
+// cspell:words defaultctor
 #include <xrpl/beast/clock/manual_clock.h>
 #include <xrpl/beast/container/aged_map.h>                 // IWYU pragma: keep
 #include <xrpl/beast/container/aged_multimap.h>            // IWYU pragma: keep
@@ -18,6 +19,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>  // IWYU pragma: keep
 #include <utility>
 #include <vector>  // IWYU pragma: keep
@@ -109,14 +111,14 @@ public:
     template <class T>
     struct AllocT
     {
+        // Required by std::allocator_traits.
+        // NOLINTNEXTLINE(readability-identifier-naming)
         using value_type = T;
-
-        // using std::true_type::type = propagate_on_container_swap :;
 
         template <class U>
         struct Rebind
         {
-            using other = AllocT<U>;
+            using Other = AllocT<U>;
         };
 
         explicit AllocT(int)
@@ -176,7 +178,7 @@ public:
         using MyComp = CompT<typename Base::Key>;
 
     protected:
-        static std::string
+        static std::string_view
         nameOrderedPart()
         {
             return "";
@@ -194,7 +196,7 @@ public:
         using MyEqual = EqualT<typename Base::Key>;
 
     protected:
-        static std::string
+        static std::string_view
         nameOrderedPart()
         {
             return "unordered_";
@@ -207,7 +209,7 @@ public:
     {
     public:
     protected:
-        static std::string
+        static std::string_view
         nameMultiPart()
         {
             return "";
@@ -220,7 +222,7 @@ public:
     {
     public:
     protected:
-        static std::string
+        static std::string_view
         nameMultiPart()
         {
             return "multi";
@@ -256,7 +258,7 @@ public:
         }
 
     protected:
-        static std::string
+        static std::string_view
         nameMapPart()
         {
             return "set";
@@ -286,12 +288,13 @@ public:
                 std::make_pair("banana", 2),
                 std::make_pair("cherry", 3),
                 std::make_pair("grape", 4),
-                std::make_pair("orange", 5)};
+                std::make_pair("orange", 5),
+            };
             return v;
         }
 
     protected:
-        static std::string
+        static std::string_view
         nameMapPart()
         {
             return "map";
@@ -301,15 +304,15 @@ public:
     //--------------------------------------------------------------------------
 
     // ordered
-    template <class Base, bool IsUnordered = Base::is_unordered::value>
+    template <class Base, bool IsUnordered = Base::IsUnorderedType::value>
     struct ContType
     {
         template <
             class Compare = std::less<typename Base::Key>,
             class Allocator = std::allocator<typename Base::Value>>
         using Cont = detail::AgedOrderedContainer<
-            Base::is_multi::value,
-            Base::is_map::value,
+            Base::IsMultiType::value,
+            Base::IsMapType::value,
             typename Base::Key,
             typename Base::T,
             typename Base::Clock,
@@ -326,8 +329,8 @@ public:
             class KeyEqual = std::equal_to<typename Base::Key>,
             class Allocator = std::allocator<typename Base::Value>>
         using Cont = detail::AgedUnorderedContainer<
-            Base::is_multi::value,
-            Base::is_map::value,
+            Base::IsMultiType::value,
+            Base::IsMapType::value,
             typename Base::Key,
             typename Base::T,
             typename Base::Clock,
@@ -356,9 +359,9 @@ public:
     public:
         using typename Base::Key;
 
-        using is_unordered = std::integral_constant<bool, IsUnordered>;
-        using is_multi = std::integral_constant<bool, IsMulti>;
-        using is_map = std::integral_constant<bool, IsMap>;
+        using IsUnorderedType = std::integral_constant<bool, IsUnordered>;
+        using IsMultiType = std::integral_constant<bool, IsMulti>;
+        using IsMapType = std::integral_constant<bool, IsMap>;
 
         using Alloc = std::allocator<typename Base::Value>;
         using MyAlloc = AllocT<typename Base::Value>;
@@ -381,7 +384,7 @@ public:
     static std::string
     name(Cont const&)
     {
-        return TestTraits<Cont::is_unordered, Cont::is_multi, Cont::is_map>::name();
+        return TestTraits<Cont::IsUnorderedType, Cont::IsMultiType, Cont::IsMapType>::name();
     }
 
     template <class Traits>
@@ -406,12 +409,12 @@ public:
     template <class Container, class Values>
     void
     checkMapContents(Container& c, Values const& v)
-        requires(Container::is_map::value && !Container::is_multi::value);
+        requires(Container::IsMapType::value && !Container::IsMultiType::value);
 
     template <class Container, class Values>
     void
     checkMapContents(Container, Values const&)
-        requires(!(Container::is_map::value && !Container::is_multi::value))
+        requires(!(Container::IsMapType::value && !Container::IsMultiType::value))
     {
     }
 
@@ -419,12 +422,12 @@ public:
     template <class C, class Values>
     void
     checkUnorderedContentsRefRef(C&& c, Values const& v)
-        requires(std::remove_reference_t<C>::is_unordered::value);
+        requires(std::remove_reference_t<C>::IsUnorderedType::value);
 
     template <class C, class Values>
     void
     checkUnorderedContentsRefRef(C&&, Values const&)
-        requires(!std::remove_reference_t<C>::is_unordered::value)
+        requires(!std::remove_reference_t<C>::IsUnorderedType::value)
     {
     }
 
@@ -636,7 +639,7 @@ public:
 template <class Container, class Values>
 void
 AgedAssociativeContainerTestBase::checkMapContents(Container& c, Values const& v)
-    requires(Container::is_map::value && !Container::is_multi::value)
+    requires(Container::IsMapType::value && !Container::IsMultiType::value)
 {
     if (v.empty())
     {
@@ -663,15 +666,15 @@ AgedAssociativeContainerTestBase::checkMapContents(Container& c, Values const& v
 template <class C, class Values>
 void
 AgedAssociativeContainerTestBase::checkUnorderedContentsRefRef(C&& c, Values const& v)
-    requires(std::remove_reference_t<C>::is_unordered::value)
+    requires(std::remove_reference_t<C>::IsUnorderedType::value)
 {
     using Cont = std::remove_reference_t<C>;
     using Traits =
-        TestTraits<Cont::is_unordered::value, Cont::is_multi::value, Cont::is_map::value>;
-    using size_type = Cont::size_type;
+        TestTraits<Cont::IsUnorderedType::value, Cont::IsMultiType::value, Cont::IsMapType::value>;
+    using SizeType = Cont::SizeType;
     auto const hash(c.hashFunction());
     auto const keyEq(c.keyEq());
-    for (size_type i(0); i < c.bucketCount(); ++i)
+    for (SizeType i(0); i < c.bucketCount(); ++i)
     {
         auto const last(c.end(i));
         for (auto iter(c.begin(i)); iter != last; ++iter)
@@ -691,19 +694,19 @@ void
 AgedAssociativeContainerTestBase::checkContentsRefRef(C&& c, Values const& v)
 {
     using Cont = std::remove_reference_t<C>;
-    using size_type = Cont::size_type;
+    using SizeType = Cont::SizeType;
 
     BEAST_EXPECT(c.size() == v.size());
-    BEAST_EXPECT(size_type(std::distance(c.begin(), c.end())) == v.size());
-    BEAST_EXPECT(size_type(std::distance(c.cbegin(), c.cend())) == v.size());
+    BEAST_EXPECT(SizeType(std::distance(c.begin(), c.end())) == v.size());
+    BEAST_EXPECT(SizeType(std::distance(c.cbegin(), c.cend())) == v.size());
     BEAST_EXPECT(
-        size_type(std::distance(c.chronological.begin(), c.chronological.end())) == v.size());
+        SizeType(std::distance(c.chronological.begin(), c.chronological.end())) == v.size());
     BEAST_EXPECT(
-        size_type(std::distance(c.chronological.cbegin(), c.chronological.cend())) == v.size());
+        SizeType(std::distance(c.chronological.cbegin(), c.chronological.cend())) == v.size());
     BEAST_EXPECT(
-        size_type(std::distance(c.chronological.rbegin(), c.chronological.rend())) == v.size());
+        SizeType(std::distance(c.chronological.rbegin(), c.chronological.rend())) == v.size());
     BEAST_EXPECT(
-        size_type(std::distance(c.chronological.crbegin(), c.chronological.crend())) == v.size());
+        SizeType(std::distance(c.chronological.crbegin(), c.chronological.crend())) == v.size());
 
     checkUnorderedContentsRefRef(c, v);
 }
@@ -722,7 +725,7 @@ void
 AgedAssociativeContainerTestBase::checkContents(Cont& c)
 {
     using Traits =
-        TestTraits<Cont::is_unordered::value, Cont::is_multi::value, Cont::is_map::value>;
+        TestTraits<Cont::IsUnorderedType::value, Cont::IsMultiType::value, Cont::IsMapType::value>;
     using Values = Traits::Values;
     checkContents(c, Values());
 }
@@ -746,7 +749,6 @@ AgedAssociativeContainerTestBase::testConstructEmpty()
     using MyAlloc = Traits::MyAlloc;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " empty");
     testcase("empty");
 
     {
@@ -785,7 +787,6 @@ AgedAssociativeContainerTestBase::testConstructEmpty()
     using MyAlloc = Traits::MyAlloc;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " empty");
     testcase("empty");
     {
         typename Traits::template Cont<Hash, Equal, Alloc> c(clock);
@@ -843,7 +844,6 @@ AgedAssociativeContainerTestBase::testConstructRange()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " range");
     testcase("range");
 
     {
@@ -893,7 +893,6 @@ AgedAssociativeContainerTestBase::testConstructRange()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " range");
     testcase("range");
 
     {
@@ -953,7 +952,6 @@ AgedAssociativeContainerTestBase::testConstructInitList()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock const clock;
 
-    // testcase (Traits::name() + " init-list");
     testcase("init-list");
 
     // VFALCO TODO
@@ -970,7 +968,6 @@ AgedAssociativeContainerTestBase::testConstructInitList()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock const clock;
 
-    // testcase (Traits::name() + " init-list");
     testcase("init-list");
 
     // VFALCO TODO
@@ -992,7 +989,6 @@ AgedAssociativeContainerTestBase::testCopyMove()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " copy/move");
     testcase("copy/move");
 
     // copy
@@ -1061,28 +1057,27 @@ AgedAssociativeContainerTestBase::testIterator()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " iterators");
     testcase("iterator");
 
     typename Traits::template Cont<> c{clock};
 
-    using iterator = decltype(c.begin());
-    using const_iterator = decltype(c.cbegin());
+    using Iterator = decltype(c.begin());
+    using ConstIterator = decltype(c.cbegin());
 
     // Should be able to construct or assign an iterator from an iterator.
-    iterator const nnIt0{c.begin()};
-    iterator const nnIt1{nnIt0};
+    Iterator const nnIt0{c.begin()};
+    Iterator const nnIt1{nnIt0};
     BEAST_EXPECT(nnIt0 == nnIt1);
-    iterator nnIt2;
+    Iterator nnIt2;
     nnIt2 = nnIt1;
     BEAST_EXPECT(nnIt1 == nnIt2);
 
     // Should be able to construct or assign a const_iterator from a
     // const_iterator.
-    const_iterator const ccIt0{c.cbegin()};
-    const_iterator const ccIt1{ccIt0};
+    ConstIterator const ccIt0{c.cbegin()};
+    ConstIterator const ccIt1{ccIt0};
     BEAST_EXPECT(ccIt0 == ccIt1);
-    const_iterator ccIt2;
+    ConstIterator ccIt2;
     ccIt2 = ccIt1;
     BEAST_EXPECT(ccIt1 == ccIt2);
 
@@ -1091,10 +1086,10 @@ AgedAssociativeContainerTestBase::testIterator()
     BEAST_EXPECT(ccIt1 == nnIt1);
 
     // Should be able to construct a const_iterator from an iterator.
-    const_iterator const ncIt3{c.begin()};
-    const_iterator const ncIt4{nnIt0};
+    ConstIterator const ncIt3{c.begin()};
+    ConstIterator const ncIt4{nnIt0};
     BEAST_EXPECT(ncIt3 == ncIt4);
-    const_iterator ncIt5;
+    ConstIterator ncIt5;
     ncIt5 = nnIt2;
     BEAST_EXPECT(ncIt5 == ncIt4);
 
@@ -1118,14 +1113,13 @@ AgedAssociativeContainerTestBase::testReverseIterator()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " reverse_iterators");
     testcase("reverse_iterator");
 
     typename Traits::template Cont<> c{clock};
 
-    using iterator = decltype(c.begin());
-    using reverse_iterator = decltype(c.rbegin());
-    using const_reverse_iterator = decltype(c.crbegin());
+    using Iterator = decltype(c.begin());
+    using ReverseIterator = decltype(c.rbegin());
+    using ConstReverseIterator = decltype(c.crbegin());
 
     // Naming decoder ring
     //       constructed from ------+ +----- constructed type
@@ -1136,19 +1130,19 @@ AgedAssociativeContainerTestBase::testReverseIterator()
 
     // Should be able to construct or assign a reverse_iterator from a
     // reverse_iterator.
-    reverse_iterator const rNrNit0{c.rbegin()};
-    reverse_iterator const rNrNit1{rNrNit0};
+    ReverseIterator const rNrNit0{c.rbegin()};
+    ReverseIterator const rNrNit1{rNrNit0};
     BEAST_EXPECT(rNrNit0 == rNrNit1);
-    reverse_iterator xXrNit2;
+    ReverseIterator xXrNit2;
     xXrNit2 = rNrNit1;
     BEAST_EXPECT(rNrNit1 == xXrNit2);
 
     // Should be able to construct or assign a const_reverse_iterator from a
     // const_reverse_iterator
-    const_reverse_iterator const rCrCit0{c.crbegin()};
-    const_reverse_iterator const rCrCit1{rCrCit0};
+    ConstReverseIterator const rCrCit0{c.crbegin()};
+    ConstReverseIterator const rCrCit1{rCrCit0};
     BEAST_EXPECT(rCrCit0 == rCrCit1);
-    const_reverse_iterator xXrCit2;
+    ConstReverseIterator xXrCit2;
     xXrCit2 = rCrCit1;
     BEAST_EXPECT(rCrCit1 == xXrCit2);
 
@@ -1158,8 +1152,8 @@ AgedAssociativeContainerTestBase::testReverseIterator()
 
     // Should be able to construct or assign a const_reverse_iterator from a
     // reverse_iterator
-    const_reverse_iterator const rNrCit0{c.rbegin()};
-    const_reverse_iterator const rNrCit1{rNrNit0};
+    ConstReverseIterator const rNrCit0{c.rbegin()};
+    ConstReverseIterator const rNrCit1{rNrNit0};
     BEAST_EXPECT(rNrCit0 == rNrCit1);
     xXrCit2 = rNrNit1;
     BEAST_EXPECT(rNrCit1 == xXrCit2);
@@ -1170,10 +1164,10 @@ AgedAssociativeContainerTestBase::testReverseIterator()
     //  const_iterator.
     // Should be able to construct or assign reverse_iterators from
     // non-reverse iterators.
-    reverse_iterator const fNrNit0{c.begin()};
-    const_reverse_iterator const fNrCit0{c.begin()};
+    ReverseIterator const fNrNit0{c.begin()};
+    ConstReverseIterator const fNrCit0{c.begin()};
     BEAST_EXPECT(fNrNit0 == fNrCit0);
-    const_reverse_iterator const fCrCit0{c.cbegin()};
+    ConstReverseIterator const fCrCit0{c.cbegin()};
     BEAST_EXPECT(fNrCit0 == fCrCit0);
 
     // None of these should compile because they construct a non-reverse
@@ -1184,7 +1178,7 @@ AgedAssociativeContainerTestBase::testReverseIterator()
 
     // You should not be able to assign an iterator to a reverse_iterator or
     // vise-versa.  So the following lines should not compile.
-    iterator const xXfNit0;
+    Iterator const xXfNit0;
     //  xXfNit_0 = xXrNit_2;
     //  xXrNit_2 = xXfNit_0;
 }
@@ -1260,7 +1254,6 @@ AgedAssociativeContainerTestBase::testModifiers()
     auto const v(Traits::values());
     auto const l(makeList(v));
 
-    // testcase (Traits::name() + " modify");
     testcase("modify");
 
     {
@@ -1318,7 +1311,6 @@ AgedAssociativeContainerTestBase::testChronological()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " chronological");
     testcase("chronological");
 
     typename Traits::template Cont<> c(v.begin(), v.end(), clock);
@@ -1328,8 +1320,8 @@ AgedAssociativeContainerTestBase::testChronological()
     // Test touch() with a non-const iterator.
     for (auto iter(v.crbegin()); iter != v.crend(); ++iter)
     {
-        using iterator = decltype(c)::iterator;
-        iterator const found(c.find(Traits::extract(*iter)));
+        using Iterator = decltype(c)::Iterator;
+        Iterator const found(c.find(Traits::extract(*iter)));
 
         BEAST_EXPECT(found != c.cend());
         if (found == c.cend())
@@ -1348,8 +1340,8 @@ AgedAssociativeContainerTestBase::testChronological()
     // Test touch() with a const_iterator
     for (auto iter(v.cbegin()); iter != v.cend(); ++iter)
     {
-        using const_iterator = decltype(c)::const_iterator;
-        const_iterator const found(c.find(Traits::extract(*iter)));
+        using ConstIterator = decltype(c)::ConstIterator;
+        ConstIterator const found(c.find(Traits::extract(*iter)));
 
         BEAST_EXPECT(found != c.cend());
         if (found == c.cend())
@@ -1361,7 +1353,7 @@ AgedAssociativeContainerTestBase::testChronological()
 
     {
         // Because touch (reverse_iterator pos) is not allowed, the following
-        // lines should not compile for any aged_container type.
+        // lines should not compile for any aged container type.
         //      c.touch (c.rbegin());
         //      c.touch (c.crbegin());
     }
@@ -1381,9 +1373,8 @@ AgedAssociativeContainerTestBase::testArrayCreate()
 {
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock clock;
-    auto v(Traits::values());
+    auto const v(Traits::values());
 
-    // testcase (Traits::name() + " array create");
     testcase("array create");
 
     {
@@ -1425,7 +1416,7 @@ AgedAssociativeContainerTestBase::reverseFillAgedContainer(Container& c, Values 
     Values rev(values);
     std::ranges::sort(rev);
     std::ranges::reverse(rev);
-    for (auto& v : rev)
+    for (auto const& v : rev)
     {
         // Add values in reverse order so they are reversed chronologically.
         ++clk;
@@ -1445,7 +1436,6 @@ AgedAssociativeContainerTestBase::nextToEndIter(Iter beginIter, Iter const endIt
         return beginIter;
     }
 
-    //
     Iter nextToEnd = beginIter;
     do
     {
@@ -1463,7 +1453,7 @@ AgedAssociativeContainerTestBase::nextToEndIter(Iter beginIter, Iter const endIt
 // This implementation does not declare a pass, since it wants to allow
 // the caller to examine the size of the container and the returned iterator
 //
-// Note that this test works on the aged_associative containers because an
+// Note that this test works on the aged associative containers because an
 // erase only invalidates references and iterators to the erased element
 // (see 23.2.4/13).  Therefore the passed-in end iterator stays valid through
 // the whole test.
@@ -1519,7 +1509,6 @@ AgedAssociativeContainerTestBase::testElementErase()
 {
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
 
-    // testcase (Traits::name() + " element erase"
     testcase("element erase");
 
     // Make and fill the container
@@ -1572,10 +1561,10 @@ AgedAssociativeContainerTestBase::testElementErase()
         pass();
     }
     {
-        auto tempContainer(c);
+        auto const tempContainer(c);
         BEAST_EXPECT(tempContainer.size() > 4);
         // erase(reverse_iterator) is not allowed.  None of the following
-        // should compile for any aged_container type.
+        // should compile for any aged container type.
         //      c.erase (c.rbegin());
         //      c.erase (c.crbegin());
         //      c.erase(c.rbegin(), ++c.rbegin());
@@ -1608,7 +1597,7 @@ AgedAssociativeContainerTestBase::doRangeErase(Container& c, BeginEndSrc const& 
     ++itBeginPlusOne;
 
     // Get one iterator before end()
-    auto itBack(nextToEndIter(itBeginPlusOne, beginEndSrc.end()));
+    auto const itBack(nextToEndIter(itBeginPlusOne, beginEndSrc.end()));
     auto const valueBack = *itBack;
 
     // Erase all elements but first and last
@@ -1632,7 +1621,6 @@ AgedAssociativeContainerTestBase::testRangeErase()
 {
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
 
-    // testcase (Traits::name() + " element erase"
     testcase("range erase");
 
     // Make and fill the container
@@ -1667,7 +1655,6 @@ AgedAssociativeContainerTestBase::testCompare()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " array create");
     testcase("array create");
 
     typename Traits::template Cont<> const c1(v.begin(), v.end(), clock);
@@ -1698,7 +1685,6 @@ AgedAssociativeContainerTestBase::testObservers()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " observers");
     testcase("observers");
 
     typename Traits::template Cont<> const c(clock);
@@ -1717,7 +1703,6 @@ AgedAssociativeContainerTestBase::testObservers()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " observers");
     testcase("observers");
 
     typename Traits::template Cont<> const c(clock);
@@ -1763,44 +1748,44 @@ public:
     using T = int;
 
     static_assert(
-        std::is_same_v<aged_set<Key>, detail::AgedOrderedContainer<false, false, Key, void>>,
-        "bad alias: aged_set");
+        std::is_same_v<AgedSet<Key>, detail::AgedOrderedContainer<false, false, Key, void>>,
+        "bad alias: AgedSet");
 
     static_assert(
-        std::is_same_v<aged_multiset<Key>, detail::AgedOrderedContainer<true, false, Key, void>>,
-        "bad alias: aged_multiset");
+        std::is_same_v<AgedMultiset<Key>, detail::AgedOrderedContainer<true, false, Key, void>>,
+        "bad alias: AgedMultiset");
 
     static_assert(
-        std::is_same_v<aged_map<Key, T>, detail::AgedOrderedContainer<false, true, Key, T>>,
-        "bad alias: aged_map");
+        std::is_same_v<AgedMap<Key, T>, detail::AgedOrderedContainer<false, true, Key, T>>,
+        "bad alias: AgedMap");
 
     static_assert(
-        std::is_same_v<aged_multimap<Key, T>, detail::AgedOrderedContainer<true, true, Key, T>>,
-        "bad alias: aged_multimap");
+        std::is_same_v<AgedMultimap<Key, T>, detail::AgedOrderedContainer<true, true, Key, T>>,
+        "bad alias: AgedMultimap");
 
     static_assert(
         std::is_same_v<
-            aged_unordered_set<Key>,
+            AgedUnorderedSet<Key>,
             detail::AgedUnorderedContainer<false, false, Key, void>>,
-        "bad alias: aged_unordered_set");
+        "bad alias: AgedUnorderedSet");
 
     static_assert(
         std::is_same_v<
-            aged_unordered_multiset<Key>,
+            AgedUnorderedMultiset<Key>,
             detail::AgedUnorderedContainer<true, false, Key, void>>,
-        "bad alias: aged_unordered_multiset");
+        "bad alias: AgedUnorderedMultiset");
 
     static_assert(
         std::is_same_v<
-            aged_unordered_map<Key, T>,
+            AgedUnorderedMap<Key, T>,
             detail::AgedUnorderedContainer<false, true, Key, T>>,
-        "bad alias: aged_unordered_map");
+        "bad alias: AgedUnorderedMap");
 
     static_assert(
         std::is_same_v<
-            aged_unordered_multimap<Key, T>,
+            AgedUnorderedMultimap<Key, T>,
             detail::AgedUnorderedContainer<true, true, Key, T>>,
-        "bad alias: aged_unordered_multimap");
+        "bad alias: AgedUnorderedMultimap");
 
     void
     run() override

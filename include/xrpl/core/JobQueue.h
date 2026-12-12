@@ -156,7 +156,7 @@ public:
 
     JobQueue(
         int threadCount,
-        beast::insight::Collector::ptr const& collector,
+        beast::insight::Collector::Ptr const& collector,
         beast::Journal journal,
         Logs& logs,
         perf::PerfLog& perfLog);
@@ -280,7 +280,7 @@ private:
 
     // Statistics tracking
     perf::PerfLog& perfLog_;
-    beast::insight::Collector::ptr collector_;
+    beast::insight::Collector::Ptr collector_;
     beast::insight::Gauge jobCount_;
     beast::insight::Hook hook_;
 
@@ -313,12 +313,8 @@ private:
     //
     // Post-conditions:
     //  job is a valid Job object.
-    //  job is removed from jobQueue_.
     //  Waiting job count of its type is decremented
     //  Running job count of its type is incremented
-    //
-    // Invariants:
-    //  The calling thread owns the JobLock
     void
     getNextJob(Job& job);
 
@@ -419,7 +415,7 @@ private:
 
 }  // namespace xrpl
 
-#include <xrpl/core/Coro.ipp>  // IWYU pragma: keep
+#include <xrpl/core/detail/Coro.ipp>  // IWYU pragma: keep
 
 namespace xrpl {
 

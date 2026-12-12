@@ -3,6 +3,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
@@ -87,7 +88,7 @@ public:
     doApply() override;
 
     void
-    visitInvariantEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after) override;
+    visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) override;
 
     [[nodiscard]] bool
     finalizeInvariants(
@@ -102,6 +103,10 @@ public:
      * shares represented by the number of LPTokens .
      * The trading fee is not charged.
      * @param view
+     * @param ammEntry AMM ledger entry
+     * @param account LP account
+     * @param clawbackIssuer when set (AMMClawback path), the issuer performing
+     *        the clawback
      * @param ammAccount
      * @param amountBalance current LP asset1 balance
      * @param amount2Balance current LP asset2 balance
@@ -109,15 +114,23 @@ public:
      * @param lpTokens current LPT balance
      * @param lpTokensWithdraw amount of tokens to withdraw
      * @param tfee trading fee in basis points
+     * @param freezeHandling whether a frozen balance is reported as zero
+     * @param authHandling whether an unauthorized MPT balance is reported as
+     *        zero
+     * @param reserveHandling whether the recipient owner-reserve check is
+     *        enforced when a trustline or MPToken has to be auto-created
      * @param withdrawAll if withdrawing all lptokens
      * @param priorBalance balance before fees
-     * @return
+     * @param journal journal for logging
+     * @return The result code, the new LPToken balance of the AMM, and the
+     *         withdrawn amounts of asset1 and asset2.
      */
     static std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
     equalWithdrawTokens(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const account,
+        std::optional<AccountID> const& clawbackIssuer,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amount2Balance,
@@ -127,6 +140,7 @@ public:
         std::uint16_t tfee,
         FreezeHandling freezeHandling,
         AuthHandling authHandling,
+        ReserveHandling reserveHandling,
         WithdrawAll withdrawAll,
         XRPAmount const& priorBalance,
         beast::Journal const& journal);
@@ -136,23 +150,36 @@ public:
      * Return new total LPToken balance and the withdrawn amounts for both
      * assets.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount AMM account
+     * @param clawbackIssuer when set (AMMClawback path), the issuer performing
+     *        the clawback. A recreated MPToken is only auto-authorized when the
+     *        asset's issuer matches this account, so a clawback cannot grant
+     *        authorization on behalf of a different (paired-asset) issuer.
+     * @param account LP account
      * @param amountBalance current LP asset1 balance
      * @param amountWithdraw asset1 withdraw amount
      * @param amount2Withdraw asset2 withdraw amount
      * @param lpTokensAMMBalance current AMM LPT balance
      * @param lpTokensWithdraw amount of lptokens to withdraw
      * @param tfee trading fee in basis points
+     * @param freezeHandling whether a frozen balance is reported as zero
+     * @param authHandling whether an unauthorized MPT balance is reported as
+     *        zero
+     * @param reserveHandling whether the recipient owner-reserve check is
+     *        enforced when a trustline or MPToken has to be auto-created
      * @param withdrawAll if withdraw all lptokens
      * @param priorBalance balance before fees
-     * @return
+     * @param journal journal for logging
+     * @return The result code, the new LPToken balance of the AMM, and the
+     *         withdrawn amounts of asset1 and asset2.
      */
     static std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
     withdraw(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
+        std::optional<AccountID> const& clawbackIssuer,
         AccountID const& account,
         STAmount const& amountBalance,
         STAmount const& amountWithdraw,
@@ -162,18 +189,23 @@ public:
         std::uint16_t tfee,
         FreezeHandling freezeHandling,
         AuthHandling authHandling,
+        ReserveHandling reserveHandling,
         WithdrawAll withdrawAll,
         XRPAmount const& priorBalance,
         beast::Journal const& journal);
 
+    /**
+     * Delete the AMM account if lpTokenBalance is zero. Otherwise, or if
+     * not all trust lines could be deleted, set LPTokenBalance of the AMM
+     * to lpTokenBalance.
+     * @param ammEntry AMM ledger entry
+     * @param lpTokenBalance new AMM LPT balance
+     * @return The result code and true on success: tesSUCCESS, or
+     *         tecINCOMPLETE if trust lines remain. On another error from
+     *         AMMEntry::deleteAccount, that error and false.
+     */
     static std::pair<TER, bool>
-    deleteAMMAccountIfEmpty(
-        Sandbox& sb,
-        SLE::pointer const ammSle,
-        STAmount const& lpTokenBalance,
-        Asset const& asset1,
-        Asset const& asset2,
-        beast::Journal const& journal);
+    deleteAMMAccountIfEmpty(AMMEntryW& ammEntry, STAmount const& lpTokenBalance);
 
 private:
     /**
@@ -190,19 +222,20 @@ private:
      * Withdraw requested assets and token from AMM into LP account.
      * Return new total LPToken balance.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount AMM account
      * @param amountBalance current LP asset1 balance
      * @param amountWithdraw asset1 withdraw amount
      * @param amount2Withdraw asset2 withdraw amount
      * @param lpTokensAMMBalance current AMM LPT balance
      * @param lpTokensWithdraw amount of lptokens to withdraw
-     * @return
+     * @param tfee trading fee in tenths of a basis point (1000 = 1%)
+     * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
     withdraw(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amountWithdraw,
@@ -216,6 +249,7 @@ private:
      * shares represented by the number of LPTokens .
      * The trading fee is not charged.
      * @param view
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current LP asset1 balance
      * @param amount2Balance current LP asset2 balance
@@ -223,12 +257,12 @@ private:
      * @param lpTokens current LPT balance
      * @param lpTokensWithdraw amount of tokens to withdraw
      * @param tfee trading fee in basis points
-     * @return
+     * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
     equalWithdrawTokens(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amount2Balance,
@@ -242,6 +276,7 @@ private:
      * on the maximum amount of each asset that the trader is willing
      * to withdraw. The trading fee is not charged.
      * @param view
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param amount2Balance current AMM asset2 balance
@@ -249,12 +284,12 @@ private:
      * @param amount asset1 withdraw amount
      * @param amount2 max asset2 withdraw amount
      * @param tfee trading fee in basis points
-     * @return
+     * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
     equalWithdrawLimit(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amount2Balance,
@@ -267,17 +302,18 @@ private:
      * Single asset withdrawal (Asset1Out) equivalent to the amount specified
      * in Asset1Out. The trading fee is charged.
      * @param view
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param lptAMMBalance current AMM LPT balance
      * @param amount asset1 withdraw amount
      * @param tfee trading fee in basis points
-     * @return
+     * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
     singleWithdraw(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& lptAMMBalance,
@@ -288,18 +324,19 @@ private:
      * Single asset withdrawal (Asset1Out, LPTokens) proportional
      * to the share specified by tokens. The trading fee is charged.
      * @param view
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param lptAMMBalance current AMM LPT balance
      * @param amount asset1 withdraw amount
      * @param lpTokensWithdraw amount of tokens to withdraw
      * @param tfee trading fee in basis points
-     * @return
+     * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
     singleWithdrawTokens(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& lptAMMBalance,
@@ -311,18 +348,19 @@ private:
      * Withdraw single asset (Asset1Out, EPrice) with two constraints.
      * The trading fee is charged.
      * @param view
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param lptAMMBalance current AMM LPT balance
      * @param amount asset1 withdraw amount
      * @param ePrice maximum asset1 effective price
      * @param tfee trading fee in basis points
-     * @return
+     * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
     singleWithdrawEPrice(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& lptAMMBalance,

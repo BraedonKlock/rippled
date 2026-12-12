@@ -19,10 +19,10 @@ namespace xrpl {
 bool
 dirFirst(
     ApplyView& view,
-    uint256 const& root,
-    SLE::pointer& page,
+    UInt256 const& root,
+    SLE::Pointer& page,
     unsigned int& index,
-    uint256& entry)
+    UInt256& entry)
 {
     return detail::internalDirFirst(view, root, page, index, entry);
 }
@@ -30,10 +30,10 @@ dirFirst(
 bool
 dirNext(
     ApplyView& view,
-    uint256 const& root,
-    SLE::pointer& page,
+    UInt256 const& root,
+    SLE::Pointer& page,
     unsigned int& index,
-    uint256& entry)
+    UInt256& entry)
 {
     return detail::internalDirNext(view, root, page, index, entry);
 }
@@ -41,10 +41,10 @@ dirNext(
 bool
 cdirFirst(
     ReadView const& view,
-    uint256 const& root,
-    SLE::const_pointer& page,
+    UInt256 const& root,
+    SLE::ConstPointer& page,
     unsigned int& index,
-    uint256& entry)
+    UInt256& entry)
 {
     return detail::internalDirFirst(view, root, page, index, entry);
 }
@@ -52,16 +52,19 @@ cdirFirst(
 bool
 cdirNext(
     ReadView const& view,
-    uint256 const& root,
-    SLE::const_pointer& page,
+    UInt256 const& root,
+    SLE::ConstPointer& page,
     unsigned int& index,
-    uint256& entry)
+    UInt256& entry)
 {
     return detail::internalDirNext(view, root, page, index, entry);
 }
 
 void
-forEachItem(ReadView const& view, Keylet const& root, std::function<void(SLE::const_ref)> const& f)
+forEachItem(
+    ReadView const& view,
+    Keylet const& root,
+    std::function<void(SLE::ConstRef)> const& func)
 {
     XRPL_ASSERT(root.type == ltDIR_NODE, "xrpl::forEachItem : valid root type");
 
@@ -74,7 +77,7 @@ forEachItem(ReadView const& view, Keylet const& root, std::function<void(SLE::co
 
     while (true)
     {
-        auto sle = view.read(pos);
+        auto const sle = view.read(pos);
         if (!sle)
             return;
         for (auto const& key : sle->getFieldV256(sfIndexes))
@@ -88,7 +91,7 @@ forEachItem(ReadView const& view, Keylet const& root, std::function<void(SLE::co
                 if (fixNullDirectoryEntries)
                     continue;
             }
-            f(child);
+            func(child);
         }
         auto const next = sle->getFieldU64(sfIndexNext);
         if (next == 0u)
@@ -101,10 +104,10 @@ bool
 forEachItemAfter(
     ReadView const& view,
     Keylet const& root,
-    uint256 const& after,
+    UInt256 const& after,
     std::uint64_t const hint,
     unsigned int limit,
-    std::function<bool(SLE::const_ref)> const& f)
+    std::function<bool(SLE::ConstRef)> const& func)
 {
     XRPL_ASSERT(root.type == ltDIR_NODE, "xrpl::forEachItemAfter : valid root type");
 
@@ -120,7 +123,7 @@ forEachItemAfter(
     {
         auto const hintIndex = keylet::page(root, hint);
 
-        if (auto hintDir = view.read(hintIndex))
+        if (auto const hintDir = view.read(hintIndex))
         {
             for (auto const& key : hintDir->getFieldV256(sfIndexes))
             {
@@ -157,7 +160,7 @@ forEachItemAfter(
                         if (fixNullDirectoryEntries)
                             continue;
                     }
-                    if (f(sle) && limit-- <= 1)
+                    if (func(sle) && limit-- <= 1)
                         return found;
                 }
             }
@@ -186,7 +189,7 @@ forEachItemAfter(
                     if (fixNullDirectoryEntries)
                         continue;
                 }
-                if (f(sle) && limit-- <= 1)
+                if (func(sle) && limit-- <= 1)
                     return true;
             }
             auto const uNodeNext = ownerDir->getFieldU64(sfIndexNext);
@@ -211,10 +214,10 @@ dirIsEmpty(ReadView const& view, Keylet const& k)
     return sleNode->getFieldU64(sfIndexNext) == 0;
 }
 
-std::function<void(SLE::ref)>
+std::function<void(SLE::Ref)>
 describeOwnerDir(AccountID const& account)
 {
-    return [account](SLE::ref sle) { (*sle)[sfOwner] = account; };
+    return [account](SLE::Ref sle) { (*sle)[sfOwner] = account; };
 }
 
 }  // namespace xrpl

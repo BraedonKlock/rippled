@@ -50,7 +50,7 @@ public:
     doApply() override;
 
     void
-    visitInvariantEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after) override;
+    visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) override;
 
     [[nodiscard]] bool
     finalizeInvariants(
@@ -72,7 +72,5 @@ public:
     static constexpr std::uint32_t kDefaultGracePeriod = 60;
     static_assert(kDefaultGracePeriod >= kMinPaymentInterval);
 };
-
-//------------------------------------------------------------------------------
 
 }  // namespace xrpl

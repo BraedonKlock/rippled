@@ -40,13 +40,13 @@ namespace xrpl {
 class ReadView
 {
 public:
-    using tx_type = std::pair<std::shared_ptr<STTx const>, std::shared_ptr<STObject const>>;
+    using TxType = std::pair<std::shared_ptr<STTx const>, std::shared_ptr<STObject const>>;
 
-    using key_type = uint256;
+    using Key = UInt256;
 
-    using mapped_type = SLE::const_pointer;
+    using MappedType = SLE::ConstPointer;
 
-    struct SlesType : detail::ReadViewFwdRange<SLE::const_pointer>
+    struct SlesType : detail::ReadViewFwdRange<SLE::ConstPointer>
     {
         explicit SlesType(ReadView const& view);
         [[nodiscard]] Iterator
@@ -54,10 +54,10 @@ public:
         [[nodiscard]] Iterator
         end() const;
         [[nodiscard]] Iterator
-        upperBound(key_type const& key) const;
+        upperBound(Key const& key) const;
     };
 
-    struct TxsType : detail::ReadViewFwdRange<tx_type>
+    struct TxsType : detail::ReadViewFwdRange<TxType>
     {
         explicit TxsType(ReadView const& view);
         [[nodiscard]] bool
@@ -102,7 +102,7 @@ public:
     /**
      * Returns the close time of the previous ledger.
      */
-    [[nodiscard]] NetClock::time_point
+    [[nodiscard]] NetClock::TimePoint
     parentCloseTime() const
     {
         return header().parentCloseTime;
@@ -151,8 +151,8 @@ public:
      * the key returned would be outside the open
      * interval (key, last).
      */
-    [[nodiscard]] virtual std::optional<key_type>
-    succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const = 0;
+    [[nodiscard]] virtual std::optional<Key>
+    succ(Key const& key, std::optional<Key> const& last = std::nullopt) const = 0;
 
     /**
      * Return the state item associated with a key.
@@ -168,7 +168,7 @@ public:
      * @return `nullptr` if the key is not present or
      *         if the type does not match.
      */
-    [[nodiscard]] virtual SLE::const_pointer
+    [[nodiscard]] virtual SLE::ConstPointer
     read(Keylet const& k) const = 0;
 
     // Accounts in a payment are not allowed to use assets acquired during that
@@ -179,7 +179,7 @@ public:
     [[nodiscard]] virtual STAmount
     balanceHookIOU(AccountID const& account, AccountID const& issuer, STAmount const& amount) const
     {
-        XRPL_ASSERT(amount.holds<Issue>(), "balanceHookIOU: amount is for Issue");
+        XRPL_ASSERT(amount.holds<Issue>(), "xrpl::ReadView::balanceHookIOU : amount is for Issue");
 
         return amount;
     }
@@ -214,23 +214,23 @@ public:
     }
 
     // used by the implementation
-    [[nodiscard]] virtual std::unique_ptr<SlesType::iter_base>
+    [[nodiscard]] virtual std::unique_ptr<SlesType::IterBase>
     slesBegin() const = 0;
 
     // used by the implementation
-    [[nodiscard]] virtual std::unique_ptr<SlesType::iter_base>
+    [[nodiscard]] virtual std::unique_ptr<SlesType::IterBase>
     slesEnd() const = 0;
 
     // used by the implementation
-    [[nodiscard]] virtual std::unique_ptr<SlesType::iter_base>
-    slesUpperBound(key_type const& key) const = 0;
+    [[nodiscard]] virtual std::unique_ptr<SlesType::IterBase>
+    slesUpperBound(Key const& key) const = 0;
 
     // used by the implementation
-    [[nodiscard]] virtual std::unique_ptr<TxsType::iter_base>
+    [[nodiscard]] virtual std::unique_ptr<TxsType::IterBase>
     txsBegin() const = 0;
 
     // used by the implementation
-    [[nodiscard]] virtual std::unique_ptr<TxsType::iter_base>
+    [[nodiscard]] virtual std::unique_ptr<TxsType::IterBase>
     txsEnd() const = 0;
 
     /**
@@ -240,7 +240,7 @@ public:
      * base ledger, or if it is a newly inserted tx.
      */
     [[nodiscard]] virtual bool
-    txExists(key_type const& key) const = 0;
+    txExists(Key const& key) const = 0;
 
     /**
      * Read a transaction from the tx map.
@@ -251,8 +251,8 @@ public:
      * @return A pair of nullptr if the
      *         key is not found in the tx map.
      */
-    [[nodiscard]] virtual tx_type
-    txRead(key_type const& key) const = 0;
+    [[nodiscard]] virtual TxType
+    txRead(Key const& key) const = 0;
 
     //
     // Memberspaces
@@ -278,7 +278,7 @@ public:
 class DigestAwareReadView : public ReadView
 {
 public:
-    using digest_type = uint256;
+    using DigestType = UInt256;
 
     DigestAwareReadView() = default;
     DigestAwareReadView(DigestAwareReadView const&) = default;
@@ -288,8 +288,8 @@ public:
      *
      * @return std::nullopt if the item does not exist.
      */
-    [[nodiscard]] virtual std::optional<digest_type>
-    digest(key_type const& key) const = 0;
+    [[nodiscard]] virtual std::optional<DigestType>
+    digest(Key const& key) const = 0;
 };
 
 //------------------------------------------------------------------------------
@@ -300,7 +300,7 @@ makeRulesGivenLedger(DigestAwareReadView const& ledger, Rules const& current);
 Rules
 makeRulesGivenLedger(
     DigestAwareReadView const& ledger,
-    std::unordered_set<uint256, beast::Uhash<>> const& presets);
+    std::unordered_set<UInt256, beast::Uhash<>> const& presets);
 
 }  // namespace xrpl
 

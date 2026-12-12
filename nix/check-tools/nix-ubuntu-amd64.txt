@@ -1,55 +1,177 @@
 Detected OS: linux (Linux x86_64)
 
 Core build tools:
-  [ ok ] cmake                cmake version 4.1.2
-  [ ok ] conan                Conan version 2.28.1
-  [ ok ] git                  git version 2.54.0
-  [ ok ] python3              Python 3.13.13
+  ✅ cmake
+     cmake version 4.5.0
+     /nix/store/alba1v6yhnp6j9r61vi1cvvqd613l5xk-cmake-4.5.0/bin/cmake
+  ✅ conan
+     Conan version 2.33.0
+     /nix/store/d6fj6b2dp6ynq54prq737w0p8adr0kbc-conan-2.33.0/bin/conan
+  ✅ git
+     git version 2.56.1
+     /nix/store/j0vn7d8954pp81bykljvav4vnd4mlwfd-git-2.56.1/bin/git
+  ✅ python3
+     Python 3.14.10
+     /nix/store/b27pfnr0b9d0xqjfasrh6nr0lwpfp4zl-python3-3.14.10/bin/python3.14
 
 Development tooling:
-  [ ok ] ccache               ccache version 4.13.6
-  [ ok ] clang                clang version 22.1.7
-  [ ok ] clang++              clang version 22.1.7
-  [ ok ] ClangBuildAnalyzer   ClangBuildAnalyzer 1.6.0
-  [ ok ] curl                 curl 8.20.0 (x86_64-pc-linux-gnu) libcurl/8.20.0 OpenSSL/3.6.2 zlib/1.3.2 libssh2/1.11.1 nghttp2/1.69.0 mit-krb5/1.22.1
-  [ ok ] file                 file-5.47
-  [ ok ] less                 less 692 (PCRE2 regular expressions)
-  [ ok ] make                 GNU Make 4.4.1
-  [ ok ] netstat              net-tools 2.10
-  [ ok ] ninja                1.13.2
-  [ ok ] perl                 v5.42.0
-  [ ok ] pkg-config           0.29.2
-  [ ok ] vim                  VIM - Vi IMproved 9.2 (2026 Feb 14, compiled Jan 01 1980 00:00:00)
-  [ ok ] zip                  Zip 3.0
-  [ ok ] clang-format         clang-format version 22.1.7
-  [ ok ] dot                  dot - graphviz version 12.2.1 (0)
-  [ ok ] doxygen              1.16.1
-  [ ok ] gcovr                gcovr 8.4
-  [ ok ] gh                   gh version 2.94.0 (nixpkgs)
-  [ ok ] git-cliff            git-cliff 2.13.1
-  [ ok ] git-lfs              git-lfs/3.7.1 (3.7.1; linux amd64; go 1.26.3)
-  [ ok ] gpg                  gpg (GnuPG) 2.4.9
-  [ ok ] pre-commit           pre-commit 4.5.1
-  [ ok ] run-clang-tidy       usage: run-clang-tidy [-h] [-allow-enabling-alpha-checkers]
+  ✅ ccache
+     ccache version 4.14.3
+     /nix/store/z1y3zrimxgafnmgppm96mxp2mikbw2p6-ccache-4.14.3/bin/ccache
+  ✅ clang
+     clang version 23.1.5
+     /nix/store/8yr5z9hcks8brzkqpjdqzbb4cpsyjlkl-clang-wrapper-23.1.5/bin/clang
+  ✅ clang-23
+     clang version 23.1.5
+     /nix/store/526b0qlrsc6667d1x7rqkzn6hgrcxw90-clang-23/bin/clang-23
+  ✅ clang++
+     clang version 23.1.5
+     /nix/store/8yr5z9hcks8brzkqpjdqzbb4cpsyjlkl-clang-wrapper-23.1.5/bin/clang++
+  ✅ clang++-23
+     clang version 23.1.5
+     /nix/store/nms3vjcwiv0931p70h1c2qfik5rw8fpk-clang++-23/bin/clang++-23
+  ✅ ClangBuildAnalyzer
+     ClangBuildAnalyzer 1.6.0
+     /nix/store/iafdgicjp4aq5c27d62fmc5wghh179pc-clangbuildanalyzer-1.6.0/bin/ClangBuildAnalyzer
+  ✅ curl
+     curl 8.23.0 (x86_64-pc-linux-gnu) libcurl/8.23.0 OpenSSL/3.5.9 zlib/1.4 libssh2/1.11.1 nghttp2/1.70.0 mit-krb5/1.22.3
+     /nix/store/75bfzrjiwwcn3qykkiq2zykw42r6qbwf-curl-8.23.0-bin/bin/curl
+  ✅ file
+     file-5.48
+     /nix/store/k68d9fb7wdrpy4pkzdmy8zqv1r4f8qqc-file-5.48/bin/file
+  ✅ jq
+     jq-1.8.2
+     /nix/store/0vvpq4547vfdln9nqsxvk8fmhvjl72np-jq-1.8.2-bin/bin/jq
+  ✅ less
+     less 710 (PCRE2 regular expressions)
+     /nix/store/lzba66c98p70xa5krk0kwm6fldcx9nj2-less-710/bin/less
+  ✅ make
+     GNU Make 4.4.1
+     /nix/store/k9pmppn7xcyvnbd4i5n54sgdljc88da9-gnumake-4.4.1/bin/make
+  ✅ netstat
+     net-tools 2.10
+     /nix/store/9ncqdvczfrjp34zwsakxjv7rcvgqw2vw-net-tools-2.10/bin/netstat
+  ✅ ninja
+     1.13.2
+     /nix/store/pz2pnmd4n382mxx7xgiwf7lj3a3s00md-ninja-1.13.2/bin/ninja
+  ✅ perl
+     v5.42.3
+     /nix/store/kp7svjb47i1227zs2w1zwpj8lrwcrxir-perl-5.42.3/bin/perl
+  ✅ pkg-config
+     0.29.2
+     /nix/store/pwb58krz8i9lh9dhgi3nzp046abawapl-pkg-config-wrapper-0.29.2/bin/pkg-config
+  ✅ vim
+     VIM - Vi IMproved 9.2 (2026 Feb 14, compiled Jan 01 1980 00:00:00)
+     /nix/store/ajrzl5bhzzlaiiwbpqv3wf0wmq7n5vmi-vim-9.2.1252/bin/vim
+  ✅ zip
+     Zip 3.0
+     /nix/store/rwpxjkwnnah7f2g8lg9767py9zdh6jbr-zip-3.0/bin/zip
+  ✅ clang-apply-replacements
+     clang-apply-replacements version 23.1.5
+     /nix/store/ab1way0p0hiam4prddynwxixif88dbpj-clang-tools-23.1.5/bin/clang-apply-replacements
+  ✅ clang-apply-replacements-23
+     clang-apply-replacements version 23.1.5
+     /nix/store/av63njwb364p0h333awgyb1z4ajbpw5b-clang-apply-replacements-23/bin/clang-apply-replacements-23
+  ✅ clang-format
+     clang-format version 23.1.5
+     /nix/store/ab1way0p0hiam4prddynwxixif88dbpj-clang-tools-23.1.5/bin/clang-format
+  ✅ clang-format-23
+     clang-format version 23.1.5
+     /nix/store/qqpyfym09j5bb3kf81ir696csic75hby-clang-format-23/bin/clang-format-23
+  ✅ clang-tidy
+     LLVM version 23.1.5
+     /nix/store/ab1way0p0hiam4prddynwxixif88dbpj-clang-tools-23.1.5/bin/clang-tidy
+  ✅ clang-tidy-23
+     LLVM version 23.1.5
+     /nix/store/ghklwxg2gli4si0c147n2xgzmjkb0nfs-clang-tidy-23/bin/clang-tidy-23
+  ✅ dot
+     dot - graphviz version 15.1.1 (0)
+     /nix/store/qvf9xchmpyh320p0gsnrqsgwb65f99ha-graphviz-15.1.1/bin/dot
+  ✅ doxygen
+     1.17.0
+     /nix/store/yy5fpxicfbbvf5dp836vga7lnb87fk6d-doxygen-1.17.0/bin/doxygen
+  ✅ gcovr
+     gcovr 8.4
+     /nix/store/kvmwy0iaqsg0mgk8xqmzxrdh83j3v5hi-python3.14-gcovr-8.4/bin/gcovr
+  ✅ gh
+     gh version 2.106.0 (2026-11-25)
+     /nix/store/9rjcw2f0a8n3d8s0asswyfp47nn1yir3-gh-2.106.0/bin/gh
+  ✅ git-cliff
+     git-cliff 2.14.2
+     /nix/store/jx54588kl92679g522j4c1bqxwjnaanb-git-cliff-2.14.2/bin/git-cliff
+  ✅ git-lfs
+     git-lfs/3.8.1 (3.8.1; linux amd64; go 1.27.4)
+     /nix/store/829imak4db7f6bsbrpql3ncp0q89yhym-git-lfs-3.8.1/bin/git-lfs
+  ✅ gpg
+     gpg (GnuPG) 2.4.9
+     /nix/store/03p8gr2kv22s5hdyki92qc5kvps7m4nx-gnupg-2.4.9/bin/gpg
+  ✅ pre-commit
+     pre-commit 4.7.0
+     /nix/store/aysksyhjdyqpja2cbvhhgn1cqm3s5plm-pre-commit-4.7.0/bin/pre-commit
+  ✅ run-clang-tidy
+     usage: run-clang-tidy [-h] [-allow-enabling-alpha-checkers]
+     /nix/store/61lx6mra4ilpw8vh21428338w9flx9ak-clang-23.1.5-python/bin/run-clang-tidy
+  ✅ run-clang-tidy-23
+     usage: run-clang-tidy [-h] [-allow-enabling-alpha-checkers]
+     /nix/store/kbgbbdw3i8n6p8nn5vm2izqr6c4yrvsl-run-clang-tidy-23/bin/run-clang-tidy-23
 
 Rust toolchain:
-  [ ok ] cargo                cargo 1.95.0 (f2d3ce0bd 2026-03-21)
-  [ ok ] cargo-audit          cargo-audit-audit 0.22.1
-  [ ok ] cargo-llvm-cov       cargo-llvm-cov 0.8.5
-  [ ok ] cargo-nextest        cargo-nextest 0.9.137
-  [ ok ] clippy               clippy 0.1.95 (59807616e1 2026-04-14)
-  [ ok ] rust-analyzer        rust-analyzer 1.95.0 (5980761 2026-04-14)
-  [ ok ] rustc                rustc 1.95.0 (59807616e 2026-04-14)
-  [ ok ] rustfmt              rustfmt 1.9.0-stable (59807616e1 2026-04-14)
+  ✅ cargo
+     cargo 1.97.1 (c980f4866 2026-06-30)
+     /nix/store/f2shhzy4pxg2kqm6dypirkvcgniaq4n8-cargo-1.97.1-x86_64-unknown-linux-gnu/bin/cargo
+  ✅ cargo-audit
+     cargo-audit-audit 0.22.2
+     /nix/store/3csv2jdq98m419j1v3y527ihdw1hxasn-cargo-audit-0.22.2/bin/cargo-audit
+  ✅ cargo-llvm-cov
+     cargo-llvm-cov 0.9.2
+     /nix/store/nfi94r5djqv8jb3q9k3j56h185dvssb7-cargo-llvm-cov-0.9.2/bin/cargo-llvm-cov
+  ✅ cargo-nextest
+     cargo-nextest 0.9.151
+     /nix/store/qa8jj9va9zn2bc723i4b2qlpqap278b0-cargo-nextest-0.9.151/bin/cargo-nextest
+  ✅ clippy-driver
+     clippy 0.1.97 (8bab26f4f6 2026-07-14)
+     /nix/store/83vn0zvhp4i4s1ymnqfl6qd5lmr2rq02-rust-minimal-1.97.1/bin/clippy-driver
+  ✅ rust-analyzer
+     rust-analyzer 1.97.1 (8bab26f 2026-07-14)
+     /nix/store/15abz3nfghzdcr57aq2c08zp016gqh88-rust-analyzer-preview-1.97.1-x86_64-unknown-linux-gnu/bin/rust-analyzer
+  ✅ rust-nightly
+     rustc 1.102.0-nightly (852931e6d 2026-12-01)
+     /nix/store/adh7z5hn3czgq1pj1cilqn58kpmy5mq5-rust-nightly/bin/rust-nightly
+  ✅ rustc
+     rustc 1.97.1 (8bab26f4f 2026-07-14)
+     /nix/store/83vn0zvhp4i4s1ymnqfl6qd5lmr2rq02-rust-minimal-1.97.1/bin/rustc
+  ✅ rustfmt
+     rustfmt 1.9.0-stable (8bab26f4f6 2026-07-14)
+     /nix/store/m5ajpdmilm85g2blw8zw7ja21anszvzc-rustfmt-preview-1.97.1-x86_64-unknown-linux-gnu/bin/rustfmt
 
 GCC toolchain:
-  [ ok ] gcc                  gcc (GCC) 15.2.0
-  [ ok ] g++                  g++ (GCC) 15.2.0
-  [ ok ] gcov                 gcov (GCC) 15.2.0
+  ✅ gcc
+     gcc (GCC) 15.3.0
+     /nix/store/g8j3zqzai1q1hisszk34hkdb1kf238wf-gcc-wrapper-15.3.0/bin/gcc
+  ✅ gcc-15
+     gcc (GCC) 15.3.0
+     /nix/store/z5a4jvvi2g8vyzk9iajwrh7p5g0415qq-gcc-15/bin/gcc-15
+  ✅ g++
+     g++ (GCC) 15.3.0
+     /nix/store/g8j3zqzai1q1hisszk34hkdb1kf238wf-gcc-wrapper-15.3.0/bin/g++
+  ✅ g++-15
+     g++ (GCC) 15.3.0
+     /nix/store/srlqin6mvswm0927xh0n450f84nc7ydm-g++-15/bin/g++-15
+  ✅ cpp
+     cpp (GCC) 15.3.0
+     /nix/store/g8j3zqzai1q1hisszk34hkdb1kf238wf-gcc-wrapper-15.3.0/bin/cpp
+  ✅ cpp-15
+     cpp (GCC) 15.3.0
+     /nix/store/z9g6dcmnfv3mdar0axaballj6llcf5dy-cpp-15/bin/cpp-15
+  ✅ gcov
+     gcov (GCC) 15.3.0
+     /nix/store/jdm64xlz29fharb45gpibpnnxvxm07ry-gcc-15.3.0/bin/gcov
 
 Mold:
-  [ ok ] mold                 mold 2.41.0 (compatible with GNU ld)
+  ✅ mold
+     mold 3.0.0 (compatible with GNU ld)
+     /nix/store/0n2rp9zd2w1nykxrrm5znp863avnwpgb-mold-unwrapped-wrapper-3.0.0/bin/mold
 
 Skipping git-over-HTTPS check (CHECK_TOOLS_SKIP_CLONE is set).
 
-All 40 checked tools are present and runnable.
+✅ All 54 checked tools are present and runnable.

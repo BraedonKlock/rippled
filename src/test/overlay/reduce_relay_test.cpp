@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/PeerStub.h>
 #include <test/jtx/envconfig.h>
 
 #include <xrpld/app/main/Application.h>
@@ -12,10 +13,8 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/beast/net/IPAddress.h>
-#include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
-#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -27,7 +26,6 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -56,7 +54,7 @@ using MessageSPtr = std::shared_ptr<Message>;
 using LinkSPtr = std::shared_ptr<Link>;
 using PeerSPtr = std::shared_ptr<Peer>;
 using PeerWPtr = std::weak_ptr<Peer>;
-using SquelchCB = std::function<void(PublicKey const&, PeerWPtr const&, std::uint32_t)>;
+using SquelchCB = std::function<void(PublicKey const&, PeerWPtr const&, std::chrono::seconds)>;
 using UnsquelchCB = std::function<void(PublicKey const&, PeerWPtr const&)>;
 using LinkIterCB = std::function<void(Link&, MessageSPtr)>;
 
@@ -67,16 +65,16 @@ static constexpr std::uint32_t kMaxMessages = 200000;
 /**
  * Simulate two entities - peer directly connected to the server
  * (via squelch in PeerSim) and PeerImp (via Overlay)
+ *
+ * `PeerStub` supplies the rest of the `Peer` interface as no-ops.
  */
-class PeerPartial : public Peer
+class PeerPartial : public PeerStub
 {
 public:
-    PeerPartial() : nodePublicKey(derivePublicKey(KeyType::Ed25519, randomSecretKey()))
-    {
-    }
+    using PeerStub::PeerStub;
+    // Keep the base overload visible; the one below would otherwise hide it.
+    using PeerStub::send;
 
-    PublicKey nodePublicKey;
-    ~PeerPartial() override = default;
     virtual void
     onMessage(MessageSPtr const& m, SquelchCB f) = 0;
     virtual void
@@ -86,111 +84,6 @@ public:
     {
         onMessage(squelch);
     }
-
-    // dummy implementation
-    void
-    send(std::shared_ptr<Message> const& m) override
-    {
-    }
-    [[nodiscard]] beast::ip::Endpoint
-    getRemoteAddress() const override
-    {
-        return {};
-    }
-    void
-    charge(resource::Charge const& fee, std::string const& context = {}) override
-    {
-    }
-    [[nodiscard]] bool
-    cluster() const override
-    {
-        return false;
-    }
-    [[nodiscard]] bool
-    isHighLatency() const override
-    {
-        return false;
-    }
-    [[nodiscard]] int
-    getScore(bool) const override
-    {
-        return 0;
-    }
-    [[nodiscard]] PublicKey const&
-    getNodePublic() const override
-    {
-        return nodePublicKey;
-    }
-    json::Value
-    json() override
-    {
-        return {};
-    }
-    [[nodiscard]] bool
-    supportsFeature(ProtocolFeature f) const override
-    {
-        return false;
-    }
-    [[nodiscard]] std::optional<std::size_t>
-    publisherListSequence(PublicKey const&) const override
-    {
-        return {};
-    }
-    void
-    setPublisherListSequence(PublicKey const&, std::size_t const) override
-    {
-    }
-    [[nodiscard]] uint256 const&
-    getClosedLedgerHash() const override
-    {
-        static uint256 const kHash{};
-        return kHash;
-    }
-    [[nodiscard]] bool
-    hasLedger(uint256 const& hash, std::uint32_t seq) const override
-    {
-        return false;
-    }
-    void
-    ledgerRange(std::uint32_t& minSeq, std::uint32_t& maxSeq) const override
-    {
-    }
-    [[nodiscard]] bool
-    hasTxSet(uint256 const& hash) const override
-    {
-        return false;
-    }
-    void
-    cycleStatus() override
-    {
-    }
-    bool
-    hasRange(std::uint32_t uMin, std::uint32_t uMax) override
-    {
-        return false;
-    }
-    [[nodiscard]] bool
-    compressionEnabled() const override
-    {
-        return false;
-    }
-    [[nodiscard]] bool
-    txReduceRelayEnabled() const override
-    {
-        return false;
-    }
-    void
-    sendTxQueue() override
-    {
-    }
-    void
-    addTxQueue(uint256 const&) override
-    {
-    }
-    void
-    removeTxQueue(uint256 const&) override
-    {
-    }
 };
 
 /**
@@ -199,14 +92,23 @@ public:
 class ManualClock
 {
 public:
-    using rep = uint64_t;
-    using period = std::milli;
-    using duration = std::chrono::duration<std::uint32_t, period>;
-    using time_point = std::chrono::time_point<ManualClock>;
-    inline static bool const is_steady = false;  // NOLINT(readability-identifier-naming)
+    using Rep = uint64_t;
+    using Period = std::milli;
+    using Duration = std::chrono::duration<std::uint32_t, Period>;
+    using TimePoint = std::chrono::time_point<ManualClock, Duration>;
+
+    // Required by the std Clock contract.
+    // NOLINTBEGIN(readability-identifier-naming)
+    using rep = Rep;
+    using period = Period;
+    using duration = Duration;
+    using time_point = TimePoint;
+
+    inline static bool const is_steady = false;
+    // NOLINTEND(readability-identifier-naming)
 
     static void
-    advance(duration d) noexcept
+    advance(Duration d) noexcept
     {
         kNow += d;
     }
@@ -220,25 +122,25 @@ public:
     static void
     reset() noexcept
     {
-        kNow = time_point(seconds(0));
+        kNow = TimePoint(seconds(0));
     }
 
-    static time_point
+    static TimePoint
     now() noexcept
     {
         return kNow;
     }
 
-    static duration
+    static Duration
     randDuration(milliseconds min, milliseconds max)
     {
-        return duration(milliseconds(randInt(min.count(), max.count())));
+        return Duration(milliseconds(randInt(min.count(), max.count())));
     }
 
     explicit ManualClock() = default;
 
 private:
-    inline static time_point kNow = time_point(seconds(0));
+    inline static TimePoint kNow = TimePoint(seconds(0));
 };
 
 /**
@@ -252,15 +154,15 @@ public:
 
     virtual void
     updateSlotAndSquelch(
-        uint256 const& key,
+        UInt256 const& key,
         PublicKey const& validator,
-        Peer::id_t id,
+        Peer::ID id,
         SquelchCB f,
         protocol::MessageType type = protocol::mtVALIDATION) = 0;
 
     virtual void deleteIdlePeers(UnsquelchCB) = 0;
 
-    virtual void deletePeer(Peer::id_t, UnsquelchCB) = 0;
+    virtual void deletePeer(Peer::ID, UnsquelchCB) = 0;
 };
 
 class Validator;
@@ -277,7 +179,7 @@ public:
     Link(Validator& validator, PeerSPtr peer, Latency latency = {milliseconds(5), milliseconds(15)})
         : validator_(validator), peer_(peer), latency_(std::move(latency))
     {
-        auto sp = peer_.lock();
+        auto const sp = peer_.lock();
         assert(sp);
     }
     ~Link() = default;
@@ -286,9 +188,9 @@ public:
     {
         if (!up_)
             return;
-        auto sp = peer_.lock();
+        auto const sp = peer_.lock();
         assert(sp);
-        auto peer = std::dynamic_pointer_cast<PeerPartial>(sp);
+        auto const peer = std::dynamic_pointer_cast<PeerPartial>(sp);
         peer->onMessage(m, f);
     }
     Validator&
@@ -301,10 +203,10 @@ public:
     {
         up_ = linkUp;
     }
-    Peer::id_t
+    Peer::ID
     peerId()
     {
-        auto p = peer_.lock();
+        auto const p = peer_.lock();
         assert(p);
         return p->id();
     }
@@ -328,7 +230,7 @@ private:
  */
 class Validator
 {
-    using Links = std::unordered_map<Peer::id_t, LinkSPtr>;
+    using Links = std::unordered_map<Peer::ID, LinkSPtr>;
 
 public:
     Validator() : pkey_(std::get<0>(randomKeyPair(KeyType::Ed25519))), id_(sid++)
@@ -378,15 +280,15 @@ public:
     }
 
     void
-    deletePeer(Peer::id_t id)
+    deletePeer(Peer::ID id)
     {
         links_.erase(id);
     }
 
     void
-    forLinks(std::vector<Peer::id_t> peers, LinkIterCB f)
+    forLinks(std::vector<Peer::ID> peers, LinkIterCB f)
     {
-        for (auto id : peers)
+        for (auto const id : peers)
         {
             assert(links_.contains(id));
             f(*links_[id], message_);
@@ -402,7 +304,7 @@ public:
         std::mt19937 g(d());
         std::shuffle(v.begin(), v.end(), g);
 
-        for (auto& link : v)
+        for (auto const& link : v)
         {
             f(*link, message_);
         }
@@ -412,7 +314,7 @@ public:
      * Send to specific peers
      */
     void
-    send(std::vector<Peer::id_t> peers, SquelchCB f)
+    send(std::vector<Peer::ID> peers, SquelchCB f)
     {
         forLinks(peers, [&](Link& link, MessageSPtr m) { link.send(m, f); });
     }
@@ -439,17 +341,17 @@ public:
     }
 
     void
-    linkUp(Peer::id_t id)
+    linkUp(Peer::ID id)
     {
-        auto it = links_.find(id);
+        auto const it = links_.find(id);
         assert(it != links_.end());
         it->second->up(true);
     }
 
     void
-    linkDown(Peer::id_t id)
+    linkDown(Peer::ID id)
     {
-        auto it = links_.find(id);
+        auto const it = links_.find(id);
         assert(it != links_.end());
         it->second->up(false);
     }
@@ -465,24 +367,12 @@ private:
 class PeerSim : public PeerPartial, public std::enable_shared_from_this<PeerSim>
 {
 public:
-    using id_t = Peer::id_t;
-    PeerSim(Overlay& overlay, beast::Journal journal) : overlay_(overlay), squelch_(journal)
+    PeerSim(Overlay& overlay, beast::Journal journal)
+        : PeerPartial(sid++), overlay_(overlay), squelch_(journal)
     {
     }
 
     ~PeerSim() override = default;
-
-    id_t
-    id() const override
-    {
-        return id_;
-    }
-
-    std::string const&
-    fingerprint() const override
-    {
-        return fingerprint_;
-    }
 
     static void
     resetId()
@@ -524,20 +414,18 @@ public:
     }
 
 private:
-    inline static id_t sid = 0;
-    std::string fingerprint_;
-    id_t id_{sid++};
+    inline static ID sid = 0;
     Overlay& overlay_;
     reduce_relay::Squelch<ManualClock> squelch_;
 };
 
 class OverlaySim : public Overlay, public reduce_relay::SquelchHandler
 {
-    using Peers = std::unordered_map<Peer::id_t, PeerSPtr>;
+    using Peers = std::unordered_map<Peer::ID, PeerSPtr>;
 
 public:
-    using id_t = Peer::id_t;
-    using clock_type = ManualClock;
+    using ID = Peer::ID;
+    using ClockType = ManualClock;
     OverlaySim(Application& app) : slots_(app, *this, app.config()), registry_(app)
     {
     }
@@ -561,9 +449,9 @@ public:
 
     void
     updateSlotAndSquelch(
-        uint256 const& key,
+        UInt256 const& key,
         PublicKey const& validator,
-        Peer::id_t id,
+        Peer::ID id,
         SquelchCB f,
         protocol::MessageType type = protocol::mtVALIDATION) override
     {
@@ -572,7 +460,7 @@ public:
     }
 
     void
-    deletePeer(id_t id, UnsquelchCB f) override
+    deletePeer(ID id, UnsquelchCB f) override
     {
         unsquelch_ = f;
         slots_.deletePeer(id, true);
@@ -589,7 +477,7 @@ public:
     addPeer(bool useCache = true)
     {
         PeerSPtr peer{};
-        Peer::id_t id = 0;
+        Peer::ID id = 0;
         if (peersCache_.empty() || !useCache)
         {
             peer = std::make_shared<PeerSim>(*this, registry_.getJournal("Squelch"));
@@ -597,7 +485,7 @@ public:
         }
         else
         {
-            auto it = peersCache_.begin();
+            auto const it = peersCache_.begin();
             peer = it->second;
             id = it->first;
             peersCache_.erase(it);
@@ -607,9 +495,9 @@ public:
     }
 
     void
-    deletePeer(Peer::id_t id, bool useCache = true)
+    deletePeer(Peer::ID id, bool useCache = true)
     {
-        auto it = peers_.find(id);
+        auto const it = peers_.find(id);
         assert(it != peers_.end());
         deletePeer(id, [&](PublicKey const&, PeerWPtr) {});
         if (useCache)
@@ -626,7 +514,7 @@ public:
             addPeer();
     }
 
-    std::optional<Peer::id_t>
+    std::optional<Peer::ID>
     deleteLastPeer()
     {
         if (peers_.empty())
@@ -651,29 +539,29 @@ public:
         return slots_.inState(validator, reduce_relay::SlotState::Counting);
     }
 
-    std::set<id_t>
+    std::set<ID>
     getSelected(PublicKey const& validator)
     {
         return slots_.getSelected(validator);
     }
 
     bool
-    isSelected(PublicKey const& validator, Peer::id_t peer)
+    isSelected(PublicKey const& validator, Peer::ID peer)
     {
-        auto selected = slots_.getSelected(validator);
+        auto const selected = slots_.getSelected(validator);
         return selected.contains(peer);
     }
 
-    id_t
+    ID
     getSelectedPeer(PublicKey const& validator)
     {
-        auto selected = slots_.getSelected(validator);
+        auto const selected = slots_.getSelected(validator);
         assert(!selected.empty());
         return *selected.begin();
     }
 
     std::unordered_map<
-        id_t,
+        ID,
         std::tuple<reduce_relay::PeerState, std::uint16_t, std::uint32_t, std::uint32_t>>
     getPeers(PublicKey const& validator)
     {
@@ -688,15 +576,16 @@ public:
 
 private:
     void
-    squelch(PublicKey const& validator, Peer::id_t id, std::uint32_t squelchDuration) const override
+    squelch(PublicKey const& validator, Peer::ID id, std::chrono::seconds squelchDuration)
+        const override
     {
-        if (auto it = peers_.find(id); it != peers_.end())
+        if (auto const it = peers_.find(id); it != peers_.end())
             squelch_(validator, it->second, squelchDuration);
     }
     void
-    unsquelch(PublicKey const& validator, Peer::id_t id) const override
+    unsquelch(PublicKey const& validator, Peer::ID id) const override
     {
-        if (auto it = peers_.find(id); it != peers_.end())
+        if (auto const it = peers_.find(id); it != peers_.end())
             unsquelch_(validator, it->second);
     }
     SquelchCB squelch_;
@@ -721,7 +610,7 @@ public:
         validators_.resize(kMaxValidators);
         for (int p = 0; p < kMaxPeers; p++)
         {
-            auto peer = overlay_.addPeer();
+            auto const peer = overlay_.addPeer();
             for (auto& v : validators_)
                 v.addPeer(peer);
         }
@@ -739,10 +628,10 @@ public:
         init();
     }
 
-    Peer::id_t
+    Peer::ID
     addPeer()
     {
-        auto peer = overlay_.addPeer();
+        auto const peer = overlay_.addPeer();
         for (auto& v : validators_)
             v.addPeer(peer);
         return peer->id();
@@ -781,9 +670,10 @@ public:
     }
 
     void
-    enableLink(std::uint16_t validatorId, Peer::id_t peer, bool enable)
+    enableLink(std::uint16_t validatorId, Peer::ID peer, bool enable)
     {
-        auto it = std::ranges::find_if(validators_, [&](auto& v) { return v.id() == validatorId; });
+        auto const it =
+            std::ranges::find_if(validators_, [&](auto& v) { return v.id() == validatorId; });
         assert(it != validators_.end());
         if (enable)
         {
@@ -796,7 +686,7 @@ public:
     }
 
     void
-    onDisconnectPeer(Peer::id_t peer)
+    onDisconnectPeer(Peer::ID peer)
     {
         // Send unsquelch to the Peer on all links. This way when
         // the Peer "reconnects" it starts sending messages on the link.
@@ -824,7 +714,7 @@ public:
         std::random_device d;
         std::mt19937 g(d());
         std::shuffle(s.begin(), s.end(), g);
-        for (auto v : s)
+        for (auto const v : s)
             f(v);
     }
 
@@ -856,7 +746,7 @@ public:
      * Is peer in Selected state in any of the slots
      */
     bool
-    isSelected(Peer::id_t id)
+    isSelected(Peer::ID id)
     {
         return std::ranges::any_of(
             validators_, [&](auto& v) { return overlay_.isSelected(v, id); });
@@ -868,9 +758,9 @@ public:
      * in those slots.
      */
     bool
-    allCounting(Peer::id_t peer)
+    allCounting(Peer::ID peer)
     {
-        for (auto& v : validators_)
+        for (auto const& v : validators_)
         {
             if (!overlay_.isSelected(v, peer))
                 continue;
@@ -893,7 +783,7 @@ private:
 class reduce_relay_test : public beast::unit_test::Suite
 {
     using Slot = reduce_relay::Slot<ManualClock>;
-    using id_t = Peer::id_t;
+    using ID = Peer::ID;
 
 protected:
     void
@@ -910,19 +800,19 @@ protected:
     /**
      * Send squelch (if duration is set) or unsquelch (if duration not set)
      */
-    static Peer::id_t
+    static Peer::ID
     sendSquelch(
         PublicKey const& validator,
         PeerWPtr const& peerPtr,
-        std::optional<std::uint32_t> duration)
+        std::optional<std::chrono::seconds> duration)
     {
         protocol::TMSquelch squelch;
         bool const res = static_cast<bool>(duration);
         squelch.set_squelch(res);
         squelch.set_validatorpubkey(validator.data(), validator.size());
         if (res)
-            squelch.set_squelchduration(*duration);
-        auto sp = peerPtr.lock();
+            squelch.set_squelchduration(duration->count());
+        auto const sp = peerPtr.lock();
         assert(sp);
         std::dynamic_pointer_cast<PeerSim>(sp)->send(squelch);
         return sp->id();
@@ -940,10 +830,10 @@ protected:
         std::uint32_t cnt = 0;
         std::uint32_t handledCnt = 0;
         bool isSelected = false;
-        Peer::id_t peer{};
+        Peer::ID peer{};
         std::uint16_t validator{};
         std::optional<PublicKey> key;
-        time_point<ManualClock> time;
+        ManualClock::TimePoint time;
         bool handled = false;
     };
 
@@ -955,8 +845,10 @@ protected:
     random(bool log)
     {
         std::unordered_map<EventType, Event> events{
-            {EventType::LinkDown, {}}, {EventType::PeerDisconnected, {}}};
-        time_point<ManualClock> lastCheck = ManualClock::now();
+            {EventType::LinkDown, {}},
+            {EventType::PeerDisconnected, {}},
+        };
+        ManualClock::TimePoint lastCheck = ManualClock::now();
 
         network_.reset();
         network_.propagate([&](Link& link, MessageSPtr m) {
@@ -967,18 +859,19 @@ protected:
             std::stringstream str;
 
             link.send(
-                m, [&](PublicKey const& key, PeerWPtr const& peerPtr, std::uint32_t duration) {
+                m,
+                [&](PublicKey const& key, PeerWPtr const& peerPtr, std::chrono::seconds duration) {
                     assert(key == validator);
-                    auto p = sendSquelch(key, peerPtr, duration);
+                    auto const p = sendSquelch(key, peerPtr, duration);
                     squelched = true;
                     str << p << " ";
                 });
 
             if (squelched)
             {
-                auto selected = network_.overlay().getSelected(validator);
+                auto const selected = network_.overlay().getSelected(validator);
                 str << " selected: ";
-                for (auto s : selected)
+                for (auto const s : selected)
                     str << s << " ";
                 if (log)
                 {
@@ -986,7 +879,7 @@ protected:
                               << " random, squelched, validator: " << validator.id()
                               << " peers: " << str.str() << std::endl;
                 }
-                auto countingState = network_.overlay().isCountingState(validator);
+                auto const countingState = network_.overlay().isCountingState(validator);
                 BEAST_EXPECT(
                     countingState == false &&
                     selected.size() == env_.app().config().vpReduceRelaySquelchMaxSelectedPeers);
@@ -996,7 +889,7 @@ protected:
             // Only one Link Down at a time
             if (events[EventType::LinkDown].state == State::Off)
             {
-                auto update = [&](EventType event) {
+                auto const update = [&](EventType event) {
                     events[event].cnt++;
                     events[event].validator = validator.id();
                     events[event].key = validator;
@@ -1014,7 +907,7 @@ protected:
                         events[event].isSelected = network_.isSelected(link.peerId());
                     }
                 };
-                auto r = randInt(0, 1000);
+                auto const r = randInt(0, 1000);
                 if (r == (int)EventType::LinkDown || r == (int)EventType::PeerDisconnected)
                 {
                     update(static_cast<EventType>(r));
@@ -1063,7 +956,7 @@ protected:
                 {
                     event.isSelected = network_.overlay().isSelected(*event.key, event.peer);
                     auto peers = network_.overlay().getPeers(*event.key);
-                    auto d = reduce_relay::epoch<milliseconds>(now).count() -
+                    auto const d = reduce_relay::epoch<milliseconds>(now).count() -
                         std::get<3>(peers[event.peer]);
                     mustHandle = event.isSelected &&
                         d > milliseconds(reduce_relay::kIdled).count() &&
@@ -1097,8 +990,8 @@ protected:
             }
         });
 
-        auto& down = events[EventType::LinkDown];
-        auto& disconnected = events[EventType::PeerDisconnected];
+        auto const& down = events[EventType::LinkDown];
+        auto const& disconnected = events[EventType::PeerDisconnected];
         // It's possible the last Down Link event is not handled
         BEAST_EXPECT(down.handledCnt >= down.cnt - 1);
         // All Peer Disconnect events must be handled
@@ -1114,7 +1007,7 @@ protected:
     bool
     checkCounting(PublicKey const& validator, bool isCountingState)
     {
-        auto countingState = network_.overlay().isCountingState(validator);
+        auto const countingState = network_.overlay().isCountingState(validator);
         BEAST_EXPECT(countingState == isCountingState);
         return countingState == isCountingState;
     }
@@ -1175,7 +1068,9 @@ protected:
                 std::uint16_t squelched = 0;
                 link.send(
                     message,
-                    [&](PublicKey const& key, PeerWPtr const& peerPtr, std::uint32_t duration) {
+                    [&](PublicKey const& key,
+                        PeerWPtr const& peerPtr,
+                        std::chrono::seconds duration) {
                         squelched++;
                         sendSquelch(key, peerPtr, duration);
                     });
@@ -1191,10 +1086,10 @@ protected:
             reduce_relay::kMaxMessageThreshold + 2,
             purge,
             resetClock);
-        auto selected = network_.overlay().getSelected(network_.validator(0));
+        auto const selected = network_.overlay().getSelected(network_.validator(0));
         BEAST_EXPECT(selected.size() == env_.app().config().vpReduceRelaySquelchMaxSelectedPeers);
         BEAST_EXPECT(n == 1);  // only one selection round
-        auto res = checkCounting(network_.validator(0), false);
+        auto const res = checkCounting(network_.validator(0), false);
         BEAST_EXPECT(res);
         return n == 1 && res;
     }
@@ -1215,7 +1110,9 @@ protected:
             [&](Link& link, MessageSPtr message) {
                 link.send(
                     message,
-                    [&](PublicKey const& key, PeerWPtr const& peerPtr, std::uint32_t duration) {
+                    [&](PublicKey const& key,
+                        PeerWPtr const& peerPtr,
+                        std::chrono::seconds duration) {
                         squelched = true;
                         BEAST_EXPECT(false);
                     });
@@ -1224,7 +1121,7 @@ protected:
             nMessages,
             purge,
             resetClock);
-        auto res = checkCounting(network_.validator(0), countingState);
+        auto const res = checkCounting(network_.validator(0), countingState);
         return !squelched && res;
     }
 
@@ -1252,7 +1149,7 @@ protected:
         doTest("Selected Peer Disconnects", log, [this](bool log) {
             ManualClock::advance(seconds(601));
             BEAST_EXPECT(propagateAndSquelch(log, true, false));
-            auto id = network_.overlay().getSelectedPeer(network_.validator(0));
+            auto const id = network_.overlay().getSelectedPeer(network_.validator(0));
             std::uint16_t unsquelched = 0;
             network_.overlay().deletePeer(
                 id, [&](PublicKey const& key, PeerWPtr const& peer) { unsquelched++; });
@@ -1277,7 +1174,7 @@ protected:
             std::uint16_t unsquelched = 0;
             network_.overlay().deleteIdlePeers(
                 [&](PublicKey const& key, PeerWPtr const& peer) { unsquelched++; });
-            auto peers = network_.overlay().getPeers(network_.validator(0));
+            auto const peers = network_.overlay().getPeers(network_.validator(0));
             BEAST_EXPECT(
                 unsquelched ==
                 kMaxPeers - env_.app().config().vpReduceRelaySquelchMaxSelectedPeers);
@@ -1295,7 +1192,7 @@ protected:
             ManualClock::advance(seconds(601));
             BEAST_EXPECT(propagateAndSquelch(log, true, false));
             auto peers = network_.overlay().getPeers(network_.validator(0));
-            auto it = std::ranges::find_if(peers, [&](auto it) {
+            auto const it = std::ranges::find_if(peers, [&](auto it) {
                 return std::get<reduce_relay::PeerState>(it.second) ==
                     reduce_relay::PeerState::Squelched;
             });
@@ -1447,7 +1344,8 @@ vp_base_squelch_max_selected_peers=2
     {
         doTest("BaseSquelchReady", log, [&](bool log) {
             ManualClock::reset();
-            auto createSlots = [&](bool baseSquelchEnabled) -> reduce_relay::Slots<ManualClock> {
+            auto const createSlots =
+                [&](bool baseSquelchEnabled) -> reduce_relay::Slots<ManualClock> {
                 env_.app().config().vpReduceRelayBaseSquelchEnable = baseSquelchEnabled;
                 return reduce_relay::Slots<ManualClock>(
                     env_.app(), network_.overlay(), env_.app().config());
@@ -1479,26 +1377,34 @@ vp_base_squelch_max_selected_peers=2
             std::int16_t const nMessages = 5;
             for (int i = 0; i < nMessages; i++)
             {
-                uint256 const key(i);
+                UInt256 const key(i);
                 network_.overlay().updateSlotAndSquelch(
-                    key, network_.validator(0), 0, [&](PublicKey const&, PeerWPtr, std::uint32_t) {
-                    });
+                    key,
+                    network_.validator(0),
+                    0,
+                    [&](PublicKey const&, PeerWPtr, std::chrono::seconds) {});
             }
             auto peers = network_.overlay().getPeers(network_.validator(0));
             // first message changes Slot state to Counting and is not counted,
             // hence '-1'.
             BEAST_EXPECT(std::get<1>(peers[0]) == (nMessages - 1));
             // add duplicate
-            uint256 const key(nMessages - 1);
+            UInt256 const key(nMessages - 1);
             network_.overlay().updateSlotAndSquelch(
-                key, network_.validator(0), 0, [&](PublicKey const&, PeerWPtr, std::uint32_t) {});
+                key,
+                network_.validator(0),
+                0,
+                [&](PublicKey const&, PeerWPtr, std::chrono::seconds) {});
             // confirm the same number of messages
             peers = network_.overlay().getPeers(network_.validator(0));
             BEAST_EXPECT(std::get<1>(peers[0]) == (nMessages - 1));
             // advance the clock
             ManualClock::advance(reduce_relay::kIdled + seconds(1));
             network_.overlay().updateSlotAndSquelch(
-                key, network_.validator(0), 0, [&](PublicKey const&, PeerWPtr, std::uint32_t) {});
+                key,
+                network_.validator(0),
+                0,
+                [&](PublicKey const&, PeerWPtr, std::chrono::seconds) {});
             peers = network_.overlay().getPeers(network_.validator(0));
             // confirm message number increased
             BEAST_EXPECT(std::get<1>(peers[0]) == nMessages);
@@ -1509,15 +1415,15 @@ vp_base_squelch_max_selected_peers=2
     {
         Handler() = default;
         void
-        squelch(PublicKey const&, Peer::id_t, std::uint32_t duration) const override
+        squelch(PublicKey const&, Peer::ID, std::chrono::seconds duration) const override
         {
-            maxDuration = std::max<uint32_t>(duration, maxDuration);
+            maxDuration = std::max(duration, maxDuration);
         }
         void
-        unsquelch(PublicKey const&, Peer::id_t) const override
+        unsquelch(PublicKey const&, Peer::ID) const override
         {
         }
-        mutable int maxDuration{0};
+        mutable std::chrono::seconds maxDuration{0};
     };
 
     void
@@ -1527,8 +1433,8 @@ vp_base_squelch_max_selected_peers=2
             PublicKey validator = std::get<0>(randomKeyPair(KeyType::Ed25519));
             Handler handler;
 
-            auto run = [&](int npeers) {
-                handler.maxDuration = 0;
+            auto const run = [&](int npeers) {
+                handler.maxDuration = std::chrono::seconds{0};
                 reduce_relay::Slots<ManualClock> slots(env_.app(), handler, env_.app().config());
                 // 1st message from a new peer switches the slot
                 // to counting state and resets the counts of all peers +
@@ -1541,7 +1447,7 @@ vp_base_squelch_max_selected_peers=2
                         // make unique message hash to make the
                         // slot's internal hash router accept the message
                         std::uint64_t const mid = (m * 1000) + peer;
-                        uint256 const message{mid};
+                        UInt256 const message{mid};
                         slots.updateSlotAndSquelch(
                             message, validator, peer, protocol::MessageType::mtVALIDATION);
                     }
@@ -1555,12 +1461,12 @@ vp_base_squelch_max_selected_peers=2
             // less than or equal to 60 peers
             run(20);
             BEAST_EXPECT(
-                handler.maxDuration >= kMinUnsquelchExpire.count() &&
-                handler.maxDuration <= kMaxUnsquelchExpireDefault.count());
+                handler.maxDuration >= kMinUnsquelchExpire &&
+                handler.maxDuration <= kMaxUnsquelchExpireDefault);
             run(60);
             BEAST_EXPECT(
-                handler.maxDuration >= kMinUnsquelchExpire.count() &&
-                handler.maxDuration <= kMaxUnsquelchExpireDefault.count());
+                handler.maxDuration >= kMinUnsquelchExpire &&
+                handler.maxDuration <= kMaxUnsquelchExpireDefault);
             // expect max duration greater than kMinUnsquelchExpire and less
             // than kMaxUnsquelchExpirePeers with peers greater than 60
             // and less than 360
@@ -1569,10 +1475,10 @@ vp_base_squelch_max_selected_peers=2
             // duration is probabilistic and max condition may still fail.
             // log when the value is low
             BEAST_EXPECT(
-                handler.maxDuration >= kMinUnsquelchExpire.count() &&
-                handler.maxDuration <= kMaxUnsquelchExpirePeers.count());
+                handler.maxDuration >= kMinUnsquelchExpire &&
+                handler.maxDuration <= kMaxUnsquelchExpirePeers);
             using namespace beast::unit_test::detail;
-            if (handler.maxDuration <= kMaxUnsquelchExpireDefault.count())
+            if (handler.maxDuration <= kMaxUnsquelchExpireDefault)
             {
                 log << makeReason("warning: squelch duration is low", __FILE__, __LINE__)
                     << std::endl
@@ -1581,9 +1487,9 @@ vp_base_squelch_max_selected_peers=2
             // more than 400 is still less than kMaxUnsquelchExpirePeers
             run(400);
             BEAST_EXPECT(
-                handler.maxDuration >= kMinUnsquelchExpire.count() &&
-                handler.maxDuration <= kMaxUnsquelchExpirePeers.count());
-            if (handler.maxDuration <= kMaxUnsquelchExpireDefault.count())
+                handler.maxDuration >= kMinUnsquelchExpire &&
+                handler.maxDuration <= kMaxUnsquelchExpirePeers);
+            if (handler.maxDuration <= kMaxUnsquelchExpireDefault)
             {
                 log << makeReason("warning: squelch duration is low", __FILE__, __LINE__)
                     << std::endl
@@ -1609,7 +1515,7 @@ vp_base_squelch_max_selected_peers=2
 
                 env_.app().config().compression = c.compression;
             };
-            auto handshake = [&](int outboundEnable, int inboundEnable) {
+            auto const handshake = [&](int outboundEnable, int inboundEnable) {
                 beast::ip::Address const addr = boost::asio::ip::make_address("172.1.1.100");
 
                 setEnv(outboundEnable);
@@ -1619,7 +1525,7 @@ vp_base_squelch_max_selected_peers=2
                     false,
                     env_.app().config().txReduceRelayEnable,
                     env_.app().config().vpReduceRelayBaseSquelchEnable);
-                http_request_type httpRequest;
+                HttpRequestType httpRequest;
                 httpRequest.version(request.version());
                 httpRequest.base() = request.base();
                 // feature enabled on the peer's connection only if both sides
@@ -1632,8 +1538,8 @@ vp_base_squelch_max_selected_peers=2
                 BEAST_EXPECT(!(peerEnabled ^ inboundEnabled));
 
                 setEnv(inboundEnable);
-                auto httpResp = xrpl::makeResponse(
-                    true, httpRequest, addr, addr, uint256{1}, 1, {1, 0}, env_.app());
+                auto const httpResp = xrpl::makeResponse(
+                    true, httpRequest, addr, addr, UInt256{1}, 1, {1, 0}, env_.app());
                 // outbound is enabled if the response's header has the feature
                 // enabled and the peer's configuration is enabled
                 auto const outboundEnabled =

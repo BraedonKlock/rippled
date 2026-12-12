@@ -26,7 +26,7 @@ private:
     DigestAwareReadView const& base_;
     CachedSLEs& cache_;
     std::mutex mutable mutex_;
-    std::unordered_map<key_type, uint256, HardenedHash<>> mutable map_;
+    std::unordered_map<Key, UInt256, HardenedHash<>> mutable map_;
 
 public:
     CachedViewImpl() = delete;
@@ -45,7 +45,7 @@ public:
     bool
     exists(Keylet const& k) const override;
 
-    SLE::const_pointer
+    SLE::ConstPointer
     read(Keylet const& k) const override;
 
     bool
@@ -72,50 +72,50 @@ public:
         return base_.rules();
     }
 
-    std::optional<key_type>
-    succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const override
+    std::optional<Key>
+    succ(Key const& key, std::optional<Key> const& last = std::nullopt) const override
     {
         return base_.succ(key, last);
     }
 
-    std::unique_ptr<SlesType::iter_base>
+    std::unique_ptr<SlesType::IterBase>
     slesBegin() const override
     {
         return base_.slesBegin();
     }
 
-    std::unique_ptr<SlesType::iter_base>
+    std::unique_ptr<SlesType::IterBase>
     slesEnd() const override
     {
         return base_.slesEnd();
     }
 
-    std::unique_ptr<SlesType::iter_base>
-    slesUpperBound(uint256 const& key) const override
+    std::unique_ptr<SlesType::IterBase>
+    slesUpperBound(UInt256 const& key) const override
     {
         return base_.slesUpperBound(key);
     }
 
-    std::unique_ptr<TxsType::iter_base>
+    std::unique_ptr<TxsType::IterBase>
     txsBegin() const override
     {
         return base_.txsBegin();
     }
 
-    std::unique_ptr<TxsType::iter_base>
+    std::unique_ptr<TxsType::IterBase>
     txsEnd() const override
     {
         return base_.txsEnd();
     }
 
     bool
-    txExists(key_type const& key) const override
+    txExists(Key const& key) const override
     {
         return base_.txExists(key);
     }
 
-    tx_type
-    txRead(key_type const& key) const override
+    TxType
+    txRead(Key const& key) const override
     {
         return base_.txRead(key);
     }
@@ -124,8 +124,8 @@ public:
     // DigestAwareReadView
     //
 
-    std::optional<digest_type>
-    digest(key_type const& key) const override
+    std::optional<DigestType>
+    digest(Key const& key) const override
     {
         return base_.digest(key);
     }
@@ -147,7 +147,7 @@ private:
     std::shared_ptr<Base const> sp_;
 
 public:
-    using base_type = Base;
+    using BaseType = Base;
 
     CachedView() = delete;
     CachedView(CachedView const&) = delete;

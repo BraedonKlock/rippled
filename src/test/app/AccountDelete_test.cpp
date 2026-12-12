@@ -23,18 +23,24 @@
 #include <test/jtx/ticket.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
+#include <test/jtx/vault.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
@@ -42,6 +48,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <source_location>
 #include <string>
 
 namespace xrpl::test {
@@ -54,17 +61,22 @@ private:
     // NOTE: the function _infers_ the transaction to operate on by calling
     // env.tx(), which returns the result from the most recent transaction.
     void
-    verifyDeliveredAmount(jtx::Env& env, STAmount const& amount)
+    verifyDeliveredAmount(
+        jtx::Env& env,
+        STAmount const& amount,
+        std::source_location const loc = std::source_location::current())
     {
         // Get the hash for the most recent transaction.
         std::string const txHash{
-            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString()};
+            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
+        };
 
         // Verify DeliveredAmount and delivered_amount metadata are correct.
         // We can't use env.meta() here, because meta() doesn't include
         // delivered_amount.
         env.close();
-        json::Value const meta = env.rpc("tx", txHash)[jss::result][jss::meta];
+        json::Value const txResult = env.rpc("tx", txHash)[jss::result];
+        json::Value const meta = txResult[jss::meta];
 
         // Expect there to be a DeliveredAmount field.
         if (!BEAST_EXPECT(meta.isMember(sfDeliveredAmount.jsonName)))
@@ -73,8 +85,23 @@ private:
         // DeliveredAmount and delivered_amount should both be present and
         // equal amount.
         json::Value const jsonExpect{amount.getJson(JsonOptions::Values::None)};
-        BEAST_EXPECT(meta[sfDeliveredAmount.jsonName] == jsonExpect);
-        BEAST_EXPECT(meta[jss::delivered_amount] == jsonExpect);
+        BEAST_EXPECTS(meta[sfDeliveredAmount.jsonName] == jsonExpect, std::to_string(loc.line()));
+        BEAST_EXPECTS(meta[jss::delivered_amount] == jsonExpect, std::to_string(loc.line()));
+
+        // The `ledger` RPC (with expanded transactions) should also report
+        // delivered_amount for this transaction, matching the `tx` RPC.
+        json::Value ledgerParams;
+        ledgerParams[jss::ledger_index] = txResult[jss::ledger_index].asUInt();
+        ledgerParams[jss::transactions] = true;
+        ledgerParams[jss::expand] = true;
+
+        auto const ledgerResult = env.rpc("json", "ledger", to_string(ledgerParams));
+        auto const& ledgerTx = ledgerResult[jss::result][jss::ledger][jss::transactions][0u];
+        BEAST_EXPECT(ledgerTx[jss::hash].asString() == txHash);
+
+        json::Value const& ledgerMeta = ledgerTx[jss::metaData];
+        BEAST_EXPECT(ledgerMeta[sfDeliveredAmount.jsonName] == jsonExpect);
+        BEAST_EXPECT(ledgerMeta[jss::delivered_amount] == jsonExpect);
     }
 
     // Helper function to create a payment channel.
@@ -83,8 +110,8 @@ private:
         jtx::Account const& account,
         jtx::Account const& to,
         STAmount const& amount,
-        NetClock::duration const& settleDelay,
-        NetClock::time_point const& cancelAfter,
+        NetClock::Duration const& settleDelay,
+        NetClock::TimePoint const& cancelAfter,
         PublicKey const& pk)
     {
         json::Value jv;
@@ -127,13 +154,13 @@ public:
         // Account deletion has a high fee.  Make sure the fee requirement
         // behaves as we expect.
         auto const acctDelFee{drops(env.current()->fees().increment)};
-        env(acctdelete(alice, becky), Ter(telINSUF_FEE_P));
+        env(acctdelete(alice, becky), Fee(drops(env.current()->fees().base)), Ter(telINSUF_FEE_P));
 
         // Try a fee one drop less than the required amount.
         env(acctdelete(alice, becky), Fee(acctDelFee - drops(1)), Ter(telINSUF_FEE_P));
 
         // alice's account is created too recently to be deleted.
-        env(acctdelete(alice, becky), Fee(acctDelFee), Ter(tecTOO_SOON));
+        env(acctdelete(alice, becky), Ter(tecTOO_SOON));
 
         // Give becky a trustline.  She is no longer deletable.
         env(trust(becky, gw["USD"](1000)));
@@ -151,13 +178,13 @@ public:
 
         // Deleting should fail with TOO_SOON, which is a relatively
         // cheap check compared to validating the contents of her directory.
-        env(acctdelete(alice, becky), Fee(acctDelFee), Ter(tecTOO_SOON));
+        env(acctdelete(alice, becky), Ter(tecTOO_SOON));
 
         // Close enough ledgers to almost be able to delete alice's account.
         incLgrSeqForAccDel(env, alice, 1);
 
         // alice's account is still created too recently to be deleted.
-        env(acctdelete(alice, becky), Fee(acctDelFee), Ter(tecTOO_SOON));
+        env(acctdelete(alice, becky), Ter(tecTOO_SOON));
 
         // The most recent delete attempt advanced alice's sequence.  So
         // close two ledgers and her account should be deletable.
@@ -185,7 +212,7 @@ public:
         }
 
         // Attempt to delete becky's account but get stopped by the trust line.
-        env(acctdelete(becky, carol), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(becky, carol), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // Verify that becky's account is still there by giving her a regular
@@ -214,13 +241,15 @@ public:
             BEAST_EXPECT(env.closed()->exists(keylet::account(carol.id())));
             BEAST_EXPECT(env.closed()->exists(keylet::ownerDir(carol.id())));
             BEAST_EXPECT(env.closed()->exists(keylet::depositPreauth(carol.id(), becky.id())));
-            BEAST_EXPECT(env.closed()->exists(keylet::offer(carol.id(), carolOfferSeq)));
-            BEAST_EXPECT(env.closed()->exists(keylet::ticket(carol.id(), carolTicketSeq)));
+            BEAST_EXPECT(env.closed()->exists(
+                keylet::offer(carol.id(), SeqProxy::rawSequence(carolOfferSeq))));
+            BEAST_EXPECT(env.closed()->exists(
+                keylet::ticket(carol.id(), SeqProxy::rawTicket(carolTicketSeq))));
             BEAST_EXPECT(env.closed()->exists(keylet::signerList(carol.id())));
 
             // Delete carol's account even with stuff in her directory.  Show
             // that multisigning for the delete does not increase carol's fee.
-            env(acctdelete(carol, becky), Fee(acctDelFee), Msig(alice));
+            env(acctdelete(carol, becky), Msig(alice), Fee(acctDelFee));
             verifyDeliveredAmount(env, carolOldBalance - acctDelFee);
             env.close();
 
@@ -228,8 +257,10 @@ public:
             BEAST_EXPECT(!env.closed()->exists(keylet::account(carol.id())));
             BEAST_EXPECT(!env.closed()->exists(keylet::ownerDir(carol.id())));
             BEAST_EXPECT(!env.closed()->exists(keylet::depositPreauth(carol.id(), becky.id())));
-            BEAST_EXPECT(!env.closed()->exists(keylet::offer(carol.id(), carolOfferSeq)));
-            BEAST_EXPECT(!env.closed()->exists(keylet::ticket(carol.id(), carolTicketSeq)));
+            BEAST_EXPECT(!env.closed()->exists(
+                keylet::offer(carol.id(), SeqProxy::rawSequence(carolOfferSeq))));
+            BEAST_EXPECT(!env.closed()->exists(
+                keylet::ticket(carol.id(), SeqProxy::rawTicket(carolTicketSeq))));
             BEAST_EXPECT(!env.closed()->exists(keylet::signerList(carol.id())));
 
             // Verify that Carol's XRP, minus the fee, was transferred to becky.
@@ -264,7 +295,7 @@ public:
             env(offer(alice, gw["USD"](1), XRP(1)));
             env.close();
         }
-        env.require(offers(alice, 45));
+        env.require(Offers(alice, 45));
 
         // Close enough ledgers to be able to delete alice's account.
         incLgrSeqForAccDel(env, alice);
@@ -278,7 +309,7 @@ public:
         // Delete alice's account.
         auto const acctDelFee{drops(env.current()->fees().increment)};
         auto const aliceBalance{env.balance(alice)};
-        env(acctdelete(alice, gw), Fee(acctDelFee));
+        env(acctdelete(alice, gw));
         verifyDeliveredAmount(env, aliceBalance - acctDelFee);
         env.close();
 
@@ -312,8 +343,8 @@ public:
             env(offer(becky, gw["USD"](1), XRP(1)));
             env.close();
         }
-        env.require(offers(alice, 200));
-        env.require(offers(becky, 200));
+        env.require(Offers(alice, 200));
+        env.require(Offers(becky, 200));
 
         // Close enough ledgers to be able to delete alice's and becky's
         // accounts.
@@ -323,13 +354,13 @@ public:
         // alice writes a check to becky.  Until that check is cashed or
         // canceled it will prevent alice's and becky's accounts from being
         // deleted.
-        uint256 const checkId = keylet::check(alice, env.seq(alice)).key;
+        UInt256 const checkId = keylet::check(alice, SeqProxy::rawSequence(env.seq(alice))).key;
         env(check::create(alice, becky, XRP(1)));
         env.close();
 
         auto const acctDelFee{drops(env.current()->fees().increment)};
-        env(acctdelete(alice, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
-        env(acctdelete(becky, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(alice, gw), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(becky, gw), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // Cancel the check, but add an escrow.  Again, with the escrow
@@ -347,8 +378,8 @@ public:
 
         // alice and becky should be unable to delete their accounts because
         // of the escrow.
-        env(acctdelete(alice, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
-        env(acctdelete(becky, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(alice, gw), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(becky, gw), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // Now cancel the escrow, but create a payment channel between
@@ -376,7 +407,7 @@ public:
 
             incLgrSeqForAccDel(env, gw1);
 
-            env(acctdelete(gw1, becky), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+            env(acctdelete(gw1, becky), Ter(tecHAS_OBLIGATIONS));
             env.close();
 
             env(escrow::cancel(becky, carol, escrowSeq));
@@ -386,7 +417,9 @@ public:
         env(escrow::cancel(becky, alice, escrowSeq));
         env.close();
 
-        Keylet const alicePayChanKey{keylet::payChannel(alice, becky, env.seq(alice))};
+        Keylet const alicePayChanKey{
+            keylet::payChannel(alice, becky, SeqProxy::rawSequence(env.seq(alice))),
+        };
 
         env(payChanCreate(alice, becky, XRP(57), 4s, env.now() + 2s, alice.pk()));
         env.close();
@@ -394,46 +427,46 @@ public:
         // With the PayChannel in place becky and alice should not be
         // able to delete her account
         auto const beckyBalance{env.balance(becky)};
-        env(acctdelete(alice, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
-        env(acctdelete(becky, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(alice, gw), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(becky, gw), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // Alice cancels her PayChannel, which will leave her with only offers
         // in her directory.
 
         // Lambda to close a PayChannel.
-        auto payChanClose =
-            [](jtx::Account const& account, Keylet const& payChanKeylet, PublicKey const& pk) {
-                json::Value jv;
-                jv[jss::TransactionType] = jss::PaymentChannelClaim;
-                jv[jss::Flags] = tfClose;
-                jv[jss::Account] = account.human();
-                jv[sfChannel.jsonName] = to_string(payChanKeylet.key);
-                jv[sfPublicKey.jsonName] = strHex(pk.slice());
-                return jv;
-            };
-        env(payChanClose(alice, alicePayChanKey, alice.pk()));
+        auto const payChanClose = [](jtx::Account const& account, Keylet const& payChanKeylet) {
+            json::Value jv;
+            jv[jss::TransactionType] = jss::PaymentChannelClaim;
+            jv[jss::Flags] = tfClose;
+            jv[jss::Account] = account.human();
+            jv[sfChannel.jsonName] = to_string(payChanKeylet.key);
+            return jv;
+        };
+        env(payChanClose(alice, alicePayChanKey));
         env.close();
 
         // gw creates a PayChannel with alice as the destination, this should
         // prevent alice from deleting her account.
-        Keylet const gwPayChanKey{keylet::payChannel(gw, alice, env.seq(gw))};
+        Keylet const gwPayChanKey{
+            keylet::payChannel(gw, alice, SeqProxy::rawSequence(env.seq(gw))),
+        };
 
         env(payChanCreate(gw, alice, XRP(68), 4s, env.now() + 2s, alice.pk()));
         env.close();
 
         // alice can't delete her account because of the PayChannel.
-        env(acctdelete(alice, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(alice, gw), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         // alice closes the PayChannel which should (finally) allow her to
         // delete her account.
-        env(payChanClose(alice, gwPayChanKey, alice.pk()));
+        env(payChanClose(alice, gwPayChanKey));
         env.close();
 
         // Now alice can successfully delete her account.
         auto const aliceBalance{env.balance(alice)};
-        env(acctdelete(alice, gw), Fee(acctDelFee));
+        env(acctdelete(alice, gw));
         verifyDeliveredAmount(env, aliceBalance - acctDelFee);
         env.close();
     }
@@ -503,24 +536,27 @@ public:
 
             // alice's offers.
             for (std::uint32_t i{0}; i < kOfferCount; ++i)
-                BEAST_EXPECT(closed->exists(keylet::offer(alice.id(), offerSeq0 + i)));
+            {
+                BEAST_EXPECT(closed->exists(
+                    keylet::offer(alice.id(), SeqProxy::rawSequence(offerSeq0 + i))));
+            }
         }
 
         // Delete alice's account.  Should fail because she has too many
         // offers in her directory.
         auto const acctDelFee{drops(env.current()->fees().increment)};
 
-        env(acctdelete(alice, gw), Fee(acctDelFee), Ter(tefTOO_BIG));
+        env(acctdelete(alice, gw), Ter(tefTOO_BIG));
 
         // Cancel one of alice's offers.  Then the account delete can succeed.
-        env.require(offers(alice, kOfferCount));
+        env.require(Offers(alice, kOfferCount));
         env(offerCancel(alice, offerSeq0));
         env.close();
-        env.require(offers(alice, kOfferCount - 1));
+        env.require(Offers(alice, kOfferCount - 1));
 
         // alice successfully deletes her account.
         auto const alicePreDelBal{env.balance(alice)};
-        env(acctdelete(alice, gw), Fee(acctDelFee));
+        env(acctdelete(alice, gw));
         verifyDeliveredAmount(env, alicePreDelBal - acctDelFee);
         env.close();
 
@@ -537,7 +573,10 @@ public:
 
             // alice's former offers.
             for (std::uint32_t i{0}; i < kOfferCount; ++i)
-                BEAST_EXPECT(!closed->exists(keylet::offer(alice.id(), offerSeq0 + i)));
+            {
+                BEAST_EXPECT(!closed->exists(
+                    keylet::offer(alice.id(), SeqProxy::rawSequence(offerSeq0 + i))));
+            }
         }
     }
 
@@ -574,10 +613,10 @@ public:
         // alice and gw can't delete their accounts because of the implicitly
         // created trust line.
         auto const acctDelFee{drops(env.current()->fees().increment)};
-        env(acctdelete(alice, gw), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(alice, gw), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
-        env(acctdelete(gw, alice), Fee(acctDelFee), Ter(tecHAS_OBLIGATIONS));
+        env(acctdelete(gw, alice), Ter(tecHAS_OBLIGATIONS));
         env.close();
         {
             std::shared_ptr<ReadView const> const closed{env.closed()};
@@ -617,7 +656,7 @@ public:
         //
         // The balance of env.master should not change.
         auto const masterBalance{env.balance(env.master)};
-        env(acctdelete(alice, env.master), Fee(acctDelFee), Ter(terINSUF_FEE_B));
+        env(acctdelete(alice, env.master), Ter(terINSUF_FEE_B));
         env.close();
         {
             std::shared_ptr<ReadView const> const closed{env.closed()};
@@ -662,7 +701,8 @@ public:
             BEAST_EXPECT(closed->exists(keylet::account(bob.id())));
             for (std::uint32_t i = 0; i < 250; ++i)
             {
-                BEAST_EXPECT(closed->exists(keylet::ticket(bob.id(), ticketSeq + i)));
+                BEAST_EXPECT(
+                    closed->exists(keylet::ticket(bob.id(), SeqProxy::rawTicket(ticketSeq + i))));
             }
         }
 
@@ -673,7 +713,7 @@ public:
         // of his tickets should be removed from the ledger.
         auto const acctDelFee{drops(env.current()->fees().increment)};
         auto const bobOldBalance{env.balance(bob)};
-        env(acctdelete(bob, alice), ticket::Use(ticketSeq), Fee(acctDelFee));
+        env(acctdelete(bob, alice), ticket::Use(ticketSeq));
         verifyDeliveredAmount(env, bobOldBalance - acctDelFee);
         env.close();
         {
@@ -681,13 +721,14 @@ public:
             BEAST_EXPECT(!closed->exists(keylet::account(bob.id())));
             for (std::uint32_t i = 0; i < 250; ++i)
             {
-                BEAST_EXPECT(!closed->exists(keylet::ticket(bob.id(), ticketSeq + i)));
+                BEAST_EXPECT(
+                    !closed->exists(keylet::ticket(bob.id(), SeqProxy::rawTicket(ticketSeq + i))));
             }
         }
     }
 
     void
-    testDest()
+    testDest(FeatureBitset features)
     {
         testcase("Destination Constraints");
 
@@ -698,7 +739,7 @@ public:
         Account const carol{"carol"};
         Account const daria{"daria"};
 
-        Env env{*this};
+        Env env{*this, features};
         env.fund(XRP(100000), alice, becky, carol);
         env.close();
 
@@ -711,24 +752,38 @@ public:
         env(fset(carol, asfRequireDest));
         env.close();
 
+        // Need to create a pseudo-account
+        Vault const vault{env};
+        auto [tx, keylet] = vault.create({.owner = alice, .asset = xrpIssue()});
+        env(tx);
+        env.close();
+        auto const sleVault = env.le(keylet);
+        if (!BEAST_EXPECT(sleVault))
+            return;
+        Account const vaultPseudo{"vaultPseudo", sleVault->at(sfAccount)};
+
         // Close enough ledgers to be able to delete becky's account.
         incLgrSeqForAccDel(env, becky);
 
         // becky attempts to delete her account using daria as the destination.
         // Since daria is not in the ledger the delete attempt fails.
         auto const acctDelFee{drops(env.current()->fees().increment)};
-        env(acctdelete(becky, daria), Fee(acctDelFee), Ter(tecNO_DST));
+        env(acctdelete(becky, daria), Ter(tecNO_DST));
         env.close();
 
         // becky attempts to delete her account, but carol requires a
         // destination tag which becky has omitted.
-        env(acctdelete(becky, carol), Fee(acctDelFee), Ter(tecDST_TAG_NEEDED));
+        env(acctdelete(becky, carol), Ter(tecDST_TAG_NEEDED));
         env.close();
 
         // becky attempts to delete her account, but alice won't take her XRP,
         // so the delete is blocked.
-        env(acctdelete(becky, alice), Fee(acctDelFee), Ter(tecNO_PERMISSION));
+        env(acctdelete(becky, alice), Ter(tecNO_PERMISSION));
         env.close();
+
+        // becky attempts to delete her account using a pseudo-account as the
+        // destination, which fails since pseudo-accounts have deposit auth enabled.
+        env(acctdelete(becky, vaultPseudo), Ter(tecNO_PERMISSION));
 
         // alice preauthorizes deposits from becky.  Now becky can delete her
         // account and forward the leftovers to alice.
@@ -736,7 +791,7 @@ public:
         env.close();
 
         auto const beckyOldBalance{env.balance(becky)};
-        env(acctdelete(becky, alice), Fee(acctDelFee));
+        env(acctdelete(becky, alice));
         verifyDeliveredAmount(env, beckyOldBalance - acctDelFee);
         env.close();
     }
@@ -774,10 +829,7 @@ public:
             auto const acctDelFee{drops(env.current()->fees().increment)};
 
             // becky use credentials but they aren't accepted
-            env(acctdelete(becky, alice),
-                credentials::Ids({credIdx}),
-                Fee(acctDelFee),
-                Ter(tecBAD_CREDENTIALS));
+            env(acctdelete(becky, alice), credentials::Ids({credIdx}), Ter(tecBAD_CREDENTIALS));
             env.close();
 
             {
@@ -789,10 +841,7 @@ public:
             }
 
             // Fail, credentials still not accepted
-            env(acctdelete(becky, alice),
-                credentials::Ids({credIdx}),
-                Fee(acctDelFee),
-                Ter(tecBAD_CREDENTIALS));
+            env(acctdelete(becky, alice), credentials::Ids({credIdx}), Ter(tecBAD_CREDENTIALS));
             env.close();
 
             // becky accept the credentials
@@ -800,16 +849,10 @@ public:
             env.close();
 
             // Fail, credentials doesn’t belong to carol
-            env(acctdelete(carol, alice),
-                credentials::Ids({credIdx}),
-                Fee(acctDelFee),
-                Ter(tecBAD_CREDENTIALS));
+            env(acctdelete(carol, alice), credentials::Ids({credIdx}), Ter(tecBAD_CREDENTIALS));
 
             // Fail, no depositPreauth for provided credentials
-            env(acctdelete(becky, alice),
-                credentials::Ids({credIdx}),
-                Fee(acctDelFee),
-                Ter(tecNO_PERMISSION));
+            env(acctdelete(becky, alice), credentials::Ids({credIdx}), Ter(tecNO_PERMISSION));
             env.close();
 
             // alice create DepositPreauth Object
@@ -818,21 +861,22 @@ public:
 
             // becky attempts to delete her account, but alice won't take her
             // XRP, so the delete is blocked.
-            env(acctdelete(becky, alice), Fee(acctDelFee), Ter(tecNO_PERMISSION));
+            env(acctdelete(becky, alice), Ter(tecNO_PERMISSION));
 
             // becky use empty credentials and can't delete account
-            env(acctdelete(becky, alice), Fee(acctDelFee), credentials::Ids({}), Ter(temMALFORMED));
+            env(acctdelete(becky, alice), credentials::Ids({}), Ter(temMALFORMED));
 
             // becky use bad credentials and can't delete account
             env(acctdelete(becky, alice),
-                credentials::Ids({"48004829F915654A81B11C4AB8218D96FED67F209B58328A72314FB6E"
-                                  "A288BE4"}),
-                Fee(acctDelFee),
+                credentials::Ids({
+                    "48004829F915654A81B11C4AB8218D96FED67F209B58328A72314FB6E"
+                    "A288BE4",
+                }),
                 Ter(tecBAD_CREDENTIALS));
             env.close();
 
             // becky use credentials and can delete account
-            env(acctdelete(becky, alice), credentials::Ids({credIdx}), Fee(acctDelFee));
+            env(acctdelete(becky, alice), credentials::Ids({credIdx}));
             env.close();
 
             {
@@ -840,8 +884,9 @@ public:
                 auto const jNoCred = credentials::ledgerEntry(env, becky, carol, credType);
                 BEAST_EXPECT(
                     jNoCred.isObject() && jNoCred.isMember(jss::result) &&
-                    jNoCred[jss::result].isMember(jss::error) &&
-                    jNoCred[jss::result][jss::error] == "entryNotFound");
+                    jNoCred[jss::result][jss::error] == "entryNotFound" &&
+                    jNoCred[jss::result][jss::error_code] == RpcEntryNotFound &&
+                    jNoCred[jss::result][jss::error_message] == "Entry not found.");
             }
 
             testcase("Credentials that aren't required");
@@ -856,7 +901,7 @@ public:
 
                 // daria use valid credentials, which aren't required and can
                 // delete her account
-                env(acctdelete(daria, carol), credentials::Ids({credDaria}), Fee(acctDelFee));
+                env(acctdelete(daria, carol), credentials::Ids({credDaria}));
                 env.close();
 
                 // check that credential object deleted too
@@ -864,8 +909,9 @@ public:
 
                 BEAST_EXPECT(
                     jNoCred.isObject() && jNoCred.isMember(jss::result) &&
-                    jNoCred[jss::result].isMember(jss::error) &&
-                    jNoCred[jss::result][jss::error] == "entryNotFound");
+                    jNoCred[jss::result][jss::error] == "entryNotFound" &&
+                    jNoCred[jss::result][jss::error_code] == RpcEntryNotFound &&
+                    jNoCred[jss::result][jss::error_message] == "Entry not found.");
             }
 
             {
@@ -889,13 +935,12 @@ public:
                 env(deposit::auth(fred, eaton));
                 env.close();
 
-                // Close enough ledgers to be able to delete becky's account.
                 incLgrSeqForAccDel(env, eaton);
                 auto const acctDelFee{drops(env.current()->fees().increment)};
 
                 // eaton use valid credentials, but he already authorized
                 // through "Authorized" field.
-                env(acctdelete(eaton, fred), credentials::Ids({credEaton}), Fee(acctDelFee));
+                env(acctdelete(eaton, fred), credentials::Ids({credEaton}));
                 env.close();
 
                 // check that credential object deleted too
@@ -903,8 +948,9 @@ public:
 
                 BEAST_EXPECT(
                     jNoCred.isObject() && jNoCred.isMember(jss::result) &&
-                    jNoCred[jss::result].isMember(jss::error) &&
-                    jNoCred[jss::result][jss::error] == "entryNotFound");
+                    jNoCred[jss::result][jss::error] == "entryNotFound" &&
+                    jNoCred[jss::result][jss::error_code] == RpcEntryNotFound &&
+                    jNoCred[jss::result][jss::error_message] == "Entry not found.");
             }
 
             testcase("Expired credentials");
@@ -940,8 +986,9 @@ public:
                     auto jv = credentials::ledgerEntry(env, john, carol, credType);
                     BEAST_EXPECT(
                         jv.isObject() && jv.isMember(jss::result) &&
-                        jv[jss::result].isMember(jss::error) &&
-                        jv[jss::result][jss::error] == "entryNotFound");
+                        jv[jss::result][jss::error] == "entryNotFound" &&
+                        jv[jss::result][jss::error_code] == RpcEntryNotFound &&
+                        jv[jss::result][jss::error_message] == "Entry not found.");
                 }
             }
         }
@@ -977,10 +1024,7 @@ public:
             env(deposit::auth(alice, becky));
             env.close();
 
-            env(acctdelete(becky, alice),
-                credentials::Ids({credIdx}),
-                Fee(acctDelFee),
-                Ter(temDISABLED));
+            env(acctdelete(becky, alice), credentials::Ids({credIdx}), Ter(temDISABLED));
             env.close();
         }
     }
@@ -1017,7 +1061,7 @@ public:
             incLgrSeqForAccDel(env, carol);
 
             auto const acctDelFee{drops(env.current()->fees().increment)};
-            env(acctdelete(carol, alice), Fee(acctDelFee));
+            env(acctdelete(carol, alice));
             env.close();
 
             {  // check that credential object deleted too
@@ -1025,8 +1069,9 @@ public:
                 auto const jv = credentials::ledgerEntry(env, becky, carol, credType);
                 BEAST_EXPECT(
                     jv.isObject() && jv.isMember(jss::result) &&
-                    jv[jss::result].isMember(jss::error) &&
-                    jv[jss::result][jss::error] == "entryNotFound");
+                    jv[jss::result][jss::error] == "entryNotFound" &&
+                    jv[jss::result][jss::error_code] == RpcEntryNotFound &&
+                    jv[jss::result][jss::error_message] == "Entry not found.");
             }
         }
 
@@ -1055,11 +1100,10 @@ public:
             auto const jv = credentials::ledgerEntry(env, becky, carol, credType);
             std::string const credIdx = jv[jss::result][jss::index].asString();
 
-            // Close enough ledgers to be able to delete carol's account.
             incLgrSeqForAccDel(env, becky);
 
             auto const acctDelFee{drops(env.current()->fees().increment)};
-            env(acctdelete(becky, alice), Fee(acctDelFee));
+            env(acctdelete(becky, alice));
             env.close();
 
             {  // check that credential object deleted too
@@ -1067,8 +1111,9 @@ public:
                 auto const jv = credentials::ledgerEntry(env, becky, carol, credType);
                 BEAST_EXPECT(
                     jv.isObject() && jv.isMember(jss::result) &&
-                    jv[jss::result].isMember(jss::error) &&
-                    jv[jss::result][jss::error] == "entryNotFound");
+                    jv[jss::result][jss::error] == "entryNotFound" &&
+                    jv[jss::result][jss::error_code] == RpcEntryNotFound &&
+                    jv[jss::result][jss::error_message] == "Entry not found.");
             }
         }
     }
@@ -1076,6 +1121,7 @@ public:
     void
     run() override
     {
+        auto const all{jtx::testableAmendments()};
         testBasics();
         testDirectories();
         testOwnedTypes();
@@ -1083,7 +1129,8 @@ public:
         testImplicitlyCreatedTrustline();
         testBalanceTooSmallForFee();
         testWithTickets();
-        testDest();
+        testDest(all);
+        testDest(all - fixCleanup3_3_0);
         testDestinationDepositAuthCredentials();
         testDeleteCredentialsOwner();
     }

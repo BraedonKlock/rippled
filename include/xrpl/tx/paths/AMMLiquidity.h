@@ -6,7 +6,6 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Quality.h>
-#include <xrpl/protocol/Rules.h>
 #include <xrpl/tx/transactors/dex/AMMContext.h>
 
 #include <cstdint>
@@ -36,6 +35,8 @@ template <typename TIn, typename TOut>
 class AMMLiquidity
 {
 private:
+    // Safe to store: it is exactly representable in both mantissa ranges and
+    // is only used in multiplication. Do not change it without an amendment.
     inline static Number const kInitialFibSeqPct = Number(5) / 20000;
     AMMContext& ammContext_;
     AccountID const ammAccountID_;
@@ -124,17 +125,12 @@ private:
     generateFibSeqOffer(TAmounts<TIn, TOut> const& balances) const;
 
     /**
-     * Generate max offer.
-     * If `fixAMMOverflowOffer` is active, the offer is generated as:
+     * Generate max offer. The offer is generated as:
      * takerGets = 99% * balances.out takerPays = swapOut(takerGets).
      * Return nullopt if takerGets is 0 or takerGets == balances.out.
-     *
-     * If `fixAMMOverflowOffer` is not active, the offer is generated as:
-     * takerPays = max input amount;
-     * takerGets = swapIn(takerPays).
      */
     [[nodiscard]] std::optional<AMMOffer<TIn, TOut>>
-    maxOffer(TAmounts<TIn, TOut> const& balances, Rules const& rules) const;
+    maxOffer(TAmounts<TIn, TOut> const& balances) const;
 };
 
 }  // namespace xrpl

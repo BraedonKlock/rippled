@@ -179,7 +179,7 @@ public:
      * @return The previous transaction ID if present, std::nullopt otherwise
      */
     [[nodiscard]]
-    std::optional<uint256>
+    std::optional<UInt256>
     getPreviousTxnID() const
     {
         if (tx_->isFieldPresent(sfPreviousTxnID))
@@ -232,7 +232,7 @@ public:
      * @return The account transaction ID if present, std::nullopt otherwise
      */
     [[nodiscard]]
-    std::optional<uint256>
+    std::optional<UInt256>
     getAccountTxnID() const
     {
         if (tx_->isFieldPresent(sfAccountTxnID))
@@ -440,7 +440,7 @@ public:
      *
      * Provides direct access to the wrapped transaction object for cases
      * where the type-safe accessors are insufficient.
-     * @return A constant reference to the underlying STTx object
+     * @return A shared pointer to the underlying STTx object
      */
     [[nodiscard]]
     std::shared_ptr<STTx const>

@@ -182,7 +182,7 @@ getLimitedNewestLedgerInfo(soci::session& session, LedgerIndex ledgerFirstIndex,
  * @return Ledger or none if ledger not found.
  */
 std::optional<LedgerHeader>
-getLedgerInfoByHash(soci::session& session, uint256 const& ledgerHash, beast::Journal j);
+getLedgerInfoByHash(soci::session& session, UInt256 const& ledgerHash, beast::Journal j);
 
 /**
  * @brief getHashByIndex Returns hash of ledger with given sequence.
@@ -190,7 +190,7 @@ getLedgerInfoByHash(soci::session& session, uint256 const& ledgerHash, beast::Jo
  * @param ledgerIndex Ledger sequence.
  * @return Hash of the ledger.
  */
-uint256
+UInt256
 getHashByIndex(soci::session& session, LedgerIndex ledgerIndex);
 
 /**
@@ -227,8 +227,7 @@ getHashesByIndex(soci::session& session, LedgerIndex minSeq, LedgerIndex maxSeq,
  * @param startIndex Offset of first returned entry.
  * @param quantity Number of returned entries.
  * @return Vector of shared pointers to transactions sorted in
- *         descending order by ledger sequence. Also number of transactions
- *         if count == true.
+ *         descending order by ledger sequence.
  */
 std::pair<std::vector<std::shared_ptr<Transaction>>, int>
 getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, int quantity);
@@ -306,10 +305,10 @@ getNewestAccountTxs(
  *         skipped. We need to skip some quantity of transactions if option
  *         offset is > 0 in the options structure.
  */
-std::pair<std::vector<RelationalDatabase::txnMetaLedgerType>, int>
+std::pair<std::vector<RelationalDatabase::TxnMetaLedgerType>, int>
 getOldestAccountTxsB(
     soci::session& session,
-    Application& app,
+    Application const& app,
     RelationalDatabase::AccountTxOptions const& options,
     beast::Journal j);
 
@@ -332,10 +331,10 @@ getOldestAccountTxsB(
  *         skipped. We need to skip some quantity of transactions if option
  *         offset is > 0 in the options structure.
  */
-std::pair<std::vector<RelationalDatabase::txnMetaLedgerType>, int>
+std::pair<std::vector<RelationalDatabase::TxnMetaLedgerType>, int>
 getNewestAccountTxsB(
     soci::session& session,
-    Application& app,
+    Application const& app,
     RelationalDatabase::AccountTxOptions const& options,
     beast::Journal j);
 
@@ -411,7 +410,7 @@ std::variant<RelationalDatabase::AccountTx, TxSearched>
 getTransaction(
     soci::session& session,
     Application& app,
-    uint256 const& id,
+    UInt256 const& id,
     std::optional<ClosedInterval<uint32_t>> const& range,
     ErrorCodeI& ec);
 
