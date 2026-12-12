@@ -127,6 +127,20 @@ SpendingLimitSet::preclaim(PreclaimContext const& ctx)
             return tecPSEUDO_ACCOUNT;
     }
 
+      auto const asset = ctx.tx[sfAsset];
+
+      if (asset.holds<MPTIssue>())
+      {
+          auto const mptID = asset.get<MPTIssue>().getMptID();
+          if (!ctx.view.exists(keylet::mptokenIssuance(mptID)))
+              return tecOBJECT_NOT_FOUND;
+      }
+      else if (!asset.native())
+      {
+          if (!ctx.view.exists(keylet::account(asset.getIssuer())))
+              return tecNO_ISSUER;
+      }
+
     return tesSUCCESS;
 }
 
