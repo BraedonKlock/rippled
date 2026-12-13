@@ -1,4 +1,5 @@
 #include <xrpl/basics/Number.h>
+#include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -15,11 +16,13 @@
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/protocol_autogen/transactions/AccountDelete.h>
 #include <xrpl/protocol_autogen/transactions/AccountSet.h>
 #include <xrpl/protocol_autogen/transactions/DelegateSet.h>
 #include <xrpl/protocol_autogen/transactions/MPTokenAuthorize.h>
 #include <xrpl/protocol_autogen/transactions/MPTokenIssuanceCreate.h>
 #include <xrpl/protocol_autogen/transactions/Payment.h>
+#include <xrpl/protocol_autogen/transactions/SpendingLimitDelete.h>
 #include <xrpl/protocol_autogen/transactions/SpendingLimitSet.h>
 #include <xrpl/protocol_autogen/transactions/TrustSet.h>
 #include <xrpl/protocol_autogen/transactions/VaultCreate.h>
@@ -1396,6 +1399,428 @@ TEST(SpendingLimitEnforce, iou_transfer_fee_counted)
     auto const sle = readLimit(env, alice, usd.asset());
     ASSERT_NE(sle, nullptr);
     EXPECT_EQ((*sle)[sfSpendingTotal], (Number{49995, -2}));
+}
+
+//------------------------------------------------------------------------------
+// SpendingLimitDelete: helpers
+//------------------------------------------------------------------------------
+
+namespace {
+
+// AccountDelete needs the account's sequence to be 256 ledgers old, and a fee
+// of one owner reserve (2 xrp in TxTest). TxTest::submit always sets a 10 drop
+// fee, so this sets the sequence and fee itself and submits the signed STTx.
+TER
+deleteAccount(TxTest& env, Account const& account, Account const& destination)
+{
+    while (env.getOpenLedger().seq() < env.getAccountRoot(account).getSequence() + 255)
+        env.close();
+
+    transactions::AccountDeleteBuilder builder{account, destination};
+    builder.setSequence(env.getAccountRoot(account).getSequence());
+    builder.setFee(XRP(2));
+    return env.submit(builder.build(account.pk(), account.sk()).getSTTx()).ter;
+}
+
+}  // namespace
+
+//------------------------------------------------------------------------------
+// SpendingLimitDelete: deleting
+//------------------------------------------------------------------------------
+
+TEST(SpendingLimitDelete, delete_account_level)
+{
+    TxTest env;
+    ASSERT_TRUE(env.isEnabled(featureSpendingLimits));
+
+    Account const alice("alice");
+    env.createAccount(alice, XRP(10000));
+
+    auto const ownerCount = env.getAccountRoot(alice).getOwnerCount();
+
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount + 1);
+
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}},
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    // the entry is gone, the reserve is back, the directory is empty
+    EXPECT_EQ(readLimit(env, alice, Asset{xrpIssue()}), nullptr);
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount);
+    EXPECT_TRUE(dirIsEmpty(env.getClosedLedger(), keylet::ownerDir(alice.id())));
+}
+
+TEST(SpendingLimitDelete, delete_delegate_specific)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const carol("carol");
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(carol, XRP(10000));
+
+    auto const ownerCount = env.getAccountRoot(alice).getOwnerCount();
+
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol)
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    EXPECT_EQ(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount);
+    EXPECT_TRUE(dirIsEmpty(env.getClosedLedger(), keylet::ownerDir(alice.id())));
+}
+
+TEST(SpendingLimitDelete, deletes_only_that_limit)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const carol("carol");
+    Account const gw("gateway");
+    IOU const usd("USD", gw);
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(carol, XRP(10000));
+    env.createAccount(gw, XRP(10000));
+
+    auto const ownerCount = env.getAccountRoot(alice).getOwnerCount();
+
+    // three limits: alice's xrp, carol's xrp, alice's usd
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol)
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, usd.asset()}
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount + 3);
+
+    // delete carol's xrp limit
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    // only that one is gone
+    EXPECT_EQ(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
+    EXPECT_NE(readLimit(env, alice, Asset{xrpIssue()}), nullptr);
+    EXPECT_NE(readLimit(env, alice, usd.asset()), nullptr);
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount + 2);
+    EXPECT_FALSE(dirIsEmpty(env.getClosedLedger(), keylet::ownerDir(alice.id())));
+}
+
+// the limit is gone, so its usage is gone too
+TEST(SpendingLimitDelete, usage_gone_after_delete)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const bob("bob");
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(bob, XRP(10000));
+
+    auto const setLimit = [&] {
+        return env
+            .submit(
+                transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                    .setSpendingMaximum(Number{XRP(10).drops()}),
+                alice)
+            .ter;
+    };
+
+    ASSERT_EQ(setLimit(), tesSUCCESS);
+    env.close();
+
+    EXPECT_EQ(pay(env, alice, bob, XRP(8)), tesSUCCESS);
+    env.close();
+    EXPECT_EQ(pay(env, alice, bob, XRP(5)), tecLIMIT_EXCEEDED);
+    env.close();
+
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}},
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    // no limit: the payment that failed now goes through
+    EXPECT_EQ(pay(env, alice, bob, XRP(5)), tesSUCCESS);
+    env.close();
+
+    // a new limit starts with no usage
+    ASSERT_EQ(setLimit(), tesSUCCESS);
+    env.close();
+
+    auto const sle = readLimit(env, alice, Asset{xrpIssue()});
+    ASSERT_NE(sle, nullptr);
+    EXPECT_EQ((*sle)[sfSpendingTotal], Number{0});
+    EXPECT_EQ(sle->getFieldU32(sfTransactionCount), 0);
+}
+
+//------------------------------------------------------------------------------
+// SpendingLimitDelete: errors
+//------------------------------------------------------------------------------
+
+TEST(SpendingLimitDelete, amendment_disabled)
+{
+    TxTest env{allFeatures() - featureSpendingLimits};
+    ASSERT_FALSE(env.isEnabled(featureSpendingLimits));
+
+    Account const alice("alice");
+    env.createAccount(alice, XRP(10000));
+
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}},
+               alice)
+            .ter,
+        temDISABLED);
+}
+
+TEST(SpendingLimitDelete, authorize_self)
+{
+    TxTest env;
+    Account const alice("alice");
+    env.createAccount(alice, XRP(10000));
+
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(alice),
+               alice)
+            .ter,
+        temMALFORMED);
+}
+
+TEST(SpendingLimitDelete, bad_asset)
+{
+    TxTest env;
+    Account const alice("alice");
+    env.createAccount(alice, XRP(10000));
+
+    // the reserved "bad" currency code
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{
+                   alice, ttPAYMENT, Asset{Issue{badCurrency(), alice.id()}}},
+               alice)
+            .ter,
+        temBAD_CURRENCY);
+}
+
+TEST(SpendingLimitDelete, limit_does_not_exist)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const carol("carol");
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(carol, XRP(10000));
+
+    // nothing to delete
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}},
+               alice)
+            .ter,
+        tecNO_ENTRY);
+    env.close();
+
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    // the account-level limit is a different entry from a limit on carol
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol),
+               alice)
+            .ter,
+        tecNO_ENTRY);
+    env.close();
+
+    // deleting twice: the second one finds nothing
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}},
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}},
+               alice)
+            .ter,
+        tecNO_ENTRY);
+}
+
+TEST(SpendingLimitDelete, not_delegable)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const carol("carol");
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(carol, XRP(10000));
+
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol)
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    // carol tries to delete her own limit on alice's behalf
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol)
+                   .setDelegate(carol),
+               carol)
+            .ter,
+        temINVALID);
+    env.close();
+
+    EXPECT_NE(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
+}
+
+//------------------------------------------------------------------------------
+// SpendingLimitDelete: account deletion
+//------------------------------------------------------------------------------
+
+// spec §3.5.4: limits on a delegate outlive the delegate's account,
+// and the owner can still delete them
+TEST(SpendingLimitDelete, delegate_account_deleted)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const bob("bob");
+    Account const carol("carol");
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(bob, XRP(10000));
+    env.createAccount(carol, XRP(10000));
+
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol)
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    auto const ownerCount = env.getAccountRoot(alice).getOwnerCount();
+
+    // carol deletes her account, sending what's left to bob
+    ASSERT_EQ(deleteAccount(env, carol, bob), tesSUCCESS);
+    env.close();
+    ASSERT_EQ(env.getOpenLedger().read(keylet::account(carol.id())), nullptr);
+
+    // the limit on carol is still there, and alice still pays its reserve
+    EXPECT_NE(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount);
+
+    // alice can delete it even though carol's account is gone
+    EXPECT_EQ(
+        env.submit(
+               transactions::SpendingLimitDeleteBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    EXPECT_EQ(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
+    EXPECT_EQ(env.getAccountRoot(alice).getOwnerCount(), ownerCount - 1);
+}
+
+// limits don't block AccountDelete: they're deleted with the owner's account
+TEST(SpendingLimitDelete, owner_account_deleted)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const bob("bob");
+    Account const carol("carol");
+    env.createAccount(alice, XRP(10000));
+    env.createAccount(bob, XRP(10000));
+    env.createAccount(carol, XRP(10000));
+
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setAuthorize(carol)
+                   .setMaxTransactions(1),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    EXPECT_EQ(deleteAccount(env, alice, bob), tesSUCCESS);
+    env.close();
+
+    EXPECT_EQ(env.getOpenLedger().read(keylet::account(alice.id())), nullptr);
+    EXPECT_EQ(readLimit(env, alice, Asset{xrpIssue()}), nullptr);
+    EXPECT_EQ(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
 }
 
 }  // namespace xrpl::test
