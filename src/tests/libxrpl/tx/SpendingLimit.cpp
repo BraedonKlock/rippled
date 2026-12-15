@@ -1823,4 +1823,80 @@ TEST(SpendingLimitDelete, owner_account_deleted)
     EXPECT_EQ(readLimit(env, alice, carol, Asset{xrpIssue()}), nullptr);
 }
 
+//------------------------------------------------------------------------------
+// Spending Limits without the amendments that enable large Numbers
+//------------------------------------------------------------------------------
+
+// The NUMBER fields (TransactionSpendMax, SpendingMaximum, SpendingTotal)
+// need Number's large mantissa scale. Before featureSpendingLimits was added
+// to Rules.cpp, only these amendments turned it on, so with all of them off
+// every limit with an amount failed preflight with temMALFORMED.
+TEST(SpendingLimitSet, without_large_number_amendments)
+{
+    TxTest env{
+        allFeatures() - featureSingleAssetVault - featureLendingProtocol - featureMPTokensV2 -
+        fixCleanup3_2_0 - fixCleanup3_3_0};
+    ASSERT_TRUE(env.isEnabled(featureSpendingLimits));
+    ASSERT_FALSE(env.isEnabled(featureSingleAssetVault));
+    ASSERT_FALSE(env.isEnabled(featureLendingProtocol));
+    ASSERT_FALSE(env.isEnabled(featureMPTokensV2));
+    ASSERT_FALSE(env.isEnabled(fixCleanup3_2_0));
+    ASSERT_FALSE(env.isEnabled(fixCleanup3_3_0));
+
+    Account const alice("alice");
+    Account const bob("bob");
+    Account const gw("gw");
+    IOU const usd("USD", gw);
+    env.createAccount(bob, XRP(10000));
+    setupIou(env, gw, usd, {alice}, 1000, 100);
+
+    // XRP limit with both amount fields
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{xrpIssue()}}
+                   .setTransactionSpendMax(Number{XRP(10).drops()})
+                   .setSpendingMaximum(Number{XRP(25).drops()}),
+               alice)
+            .ter,
+        tesSUCCESS);
+
+    // IOU limit with a fractional amount
+    ASSERT_EQ(
+        env.submit(
+               transactions::SpendingLimitSetBuilder{alice, ttPAYMENT, Asset{usd.issue()}}
+                   .setTransactionSpendMax(Number{15, -1}),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+
+    auto const xrpLimit = readLimit(env, alice, Asset{xrpIssue()});
+    ASSERT_NE(xrpLimit, nullptr);
+    EXPECT_EQ((*xrpLimit)[sfTransactionSpendMax], Number{XRP(10).drops()});
+    EXPECT_EQ((*xrpLimit)[sfSpendingMaximum], Number{XRP(25).drops()});
+
+    auto const usdLimit = readLimit(env, alice, Asset{usd.issue()});
+    ASSERT_NE(usdLimit, nullptr);
+    EXPECT_EQ((*usdLimit)[sfTransactionSpendMax], (Number{15, -1}));
+
+    // enforcement works too
+    EXPECT_EQ(pay(env, alice, bob, XRP(5)), tesSUCCESS);
+    env.close();
+    EXPECT_EQ(pay(env, alice, bob, XRP(11)), tecLIMIT_EXCEEDED);
+    env.close();
+    EXPECT_EQ(pay(env, alice, gw, usd.amount(1)), tesSUCCESS);
+    env.close();
+    EXPECT_EQ(pay(env, alice, gw, usd.amount(2)), tecLIMIT_EXCEEDED);
+    env.close();
+
+    auto const xrpAfter = readLimit(env, alice, Asset{xrpIssue()});
+    ASSERT_NE(xrpAfter, nullptr);
+    EXPECT_EQ(xrpAfter->getFieldU32(sfTransactionCount), 1);
+    EXPECT_EQ((*xrpAfter)[sfSpendingTotal], Number{XRP(5).drops()});
+
+    auto const usdAfter = readLimit(env, alice, Asset{usd.issue()});
+    ASSERT_NE(usdAfter, nullptr);
+    EXPECT_EQ(usdAfter->getFieldU32(sfTransactionCount), 1);
+}
+
 }  // namespace xrpl::test
