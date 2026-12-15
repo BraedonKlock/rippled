@@ -33,7 +33,7 @@ public:
      * @brief Construct a SpendingLimit ledger entry wrapper from an existing SLE object.
      * @throws std::runtime_error if the ledger entry type doesn't match.
      */
-    explicit SpendingLimit(SLE::const_pointer sle)
+    explicit SpendingLimit(SLE::ConstPointer sle)
         : LedgerEntryBase(std::move(sle))
     {
         // Verify ledger entry type
@@ -50,7 +50,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_ACCOUNT::type::value_type
+    SF_ACCOUNT::Type::ValueType
     getOwner() const
     {
         return this->sle_->at(sfOwner);
@@ -61,7 +61,7 @@ public:
      * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    protocol_autogen::Optional<SF_ACCOUNT::type::value_type>
+    protocol_autogen::Optional<SF_ACCOUNT::Type::ValueType>
     getAuthorize() const
     {
         if (hasAuthorize())
@@ -85,7 +85,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_UINT16::type::value_type
+    SF_UINT16::Type::ValueType
     getLimitedTransactionType() const
     {
         return this->sle_->at(sfLimitedTransactionType);
@@ -96,7 +96,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_ISSUE::type::value_type
+    SF_ISSUE::Type::ValueType
     getAsset() const
     {
         return this->sle_->at(sfAsset);
@@ -107,7 +107,7 @@ public:
      * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    protocol_autogen::Optional<SF_NUMBER::type::value_type>
+    protocol_autogen::Optional<SF_NUMBER::Type::ValueType>
     getTransactionSpendMax() const
     {
         if (hasTransactionSpendMax())
@@ -131,7 +131,7 @@ public:
      * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    protocol_autogen::Optional<SF_NUMBER::type::value_type>
+    protocol_autogen::Optional<SF_NUMBER::Type::ValueType>
     getSpendingMaximum() const
     {
         if (hasSpendingMaximum())
@@ -155,7 +155,7 @@ public:
      * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    protocol_autogen::Optional<SF_NUMBER::type::value_type>
+    protocol_autogen::Optional<SF_NUMBER::Type::ValueType>
     getSpendingTotal() const
     {
         if (hasSpendingTotal())
@@ -179,7 +179,7 @@ public:
      * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    protocol_autogen::Optional<SF_UINT32::Type::ValueType>
     getMaxTransactions() const
     {
         if (hasMaxTransactions())
@@ -203,7 +203,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_UINT32::type::value_type
+    SF_UINT32::Type::ValueType
     getTransactionCount() const
     {
         return this->sle_->at(sfTransactionCount);
@@ -214,7 +214,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_UINT64::type::value_type
+    SF_UINT64::Type::ValueType
     getOwnerNode() const
     {
         return this->sle_->at(sfOwnerNode);
@@ -225,7 +225,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_UINT256::type::value_type
+    SF_UINT256::Type::ValueType
     getPreviousTxnID() const
     {
         return this->sle_->at(sfPreviousTxnID);
@@ -236,7 +236,7 @@ public:
      * @return The field value.
      */
     [[nodiscard]]
-    SF_UINT32::type::value_type
+    SF_UINT32::Type::ValueType
     getPreviousTxnLgrSeq() const
     {
         return this->sle_->at(sfPreviousTxnLgrSeq);
@@ -263,7 +263,7 @@ public:
      * @param previousTxnID The sfPreviousTxnID field value.
      * @param previousTxnLgrSeq The sfPreviousTxnLgrSeq field value.
      */
-    SpendingLimitBuilder(std::decay_t<typename SF_ACCOUNT::type::value_type> const& owner,std::decay_t<typename SF_UINT16::type::value_type> const& limitedTransactionType,std::decay_t<typename SF_ISSUE::type::value_type> const& asset,std::decay_t<typename SF_UINT32::type::value_type> const& transactionCount,std::decay_t<typename SF_UINT64::type::value_type> const& ownerNode,std::decay_t<typename SF_UINT256::type::value_type> const& previousTxnID,std::decay_t<typename SF_UINT32::type::value_type> const& previousTxnLgrSeq)
+    SpendingLimitBuilder(std::decay_t<typename SF_ACCOUNT::Type::ValueType> const& owner,std::decay_t<typename SF_UINT16::Type::ValueType> const& limitedTransactionType,std::decay_t<typename SF_ISSUE::Type::ValueType> const& asset,std::decay_t<typename SF_UINT32::Type::ValueType> const& transactionCount,std::decay_t<typename SF_UINT64::Type::ValueType> const& ownerNode,std::decay_t<typename SF_UINT256::Type::ValueType> const& previousTxnID,std::decay_t<typename SF_UINT32::Type::ValueType> const& previousTxnLgrSeq)
         : LedgerEntryBuilderBase<SpendingLimitBuilder>(ltSPENDING_LIMIT)
     {
         setOwner(owner);
@@ -280,7 +280,7 @@ public:
      * @param sle The existing ledger entry to copy from.
      * @throws std::runtime_error if the ledger entry type doesn't match.
      */
-    SpendingLimitBuilder(SLE::const_pointer sle)
+    SpendingLimitBuilder(SLE::ConstPointer sle)
     {
         if (sle->at(sfLedgerEntryType) != ltSPENDING_LIMIT)
         {
@@ -298,7 +298,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setOwner(std::decay_t<typename SF_ACCOUNT::type::value_type> const& value)
+    setOwner(std::decay_t<typename SF_ACCOUNT::Type::ValueType> const& value)
     {
         object_[sfOwner] = value;
         return *this;
@@ -309,7 +309,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setAuthorize(std::decay_t<typename SF_ACCOUNT::type::value_type> const& value)
+    setAuthorize(std::decay_t<typename SF_ACCOUNT::Type::ValueType> const& value)
     {
         object_[sfAuthorize] = value;
         return *this;
@@ -320,7 +320,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setLimitedTransactionType(std::decay_t<typename SF_UINT16::type::value_type> const& value)
+    setLimitedTransactionType(std::decay_t<typename SF_UINT16::Type::ValueType> const& value)
     {
         object_[sfLimitedTransactionType] = value;
         return *this;
@@ -331,7 +331,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setAsset(std::decay_t<typename SF_ISSUE::type::value_type> const& value)
+    setAsset(std::decay_t<typename SF_ISSUE::Type::ValueType> const& value)
     {
         object_[sfAsset] = STIssue(sfAsset, value);
         return *this;
@@ -342,7 +342,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setTransactionSpendMax(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
+    setTransactionSpendMax(std::decay_t<typename SF_NUMBER::Type::ValueType> const& value)
     {
         object_[sfTransactionSpendMax] = value;
         return *this;
@@ -353,7 +353,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setSpendingMaximum(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
+    setSpendingMaximum(std::decay_t<typename SF_NUMBER::Type::ValueType> const& value)
     {
         object_[sfSpendingMaximum] = value;
         return *this;
@@ -364,7 +364,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setSpendingTotal(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
+    setSpendingTotal(std::decay_t<typename SF_NUMBER::Type::ValueType> const& value)
     {
         object_[sfSpendingTotal] = value;
         return *this;
@@ -375,7 +375,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setMaxTransactions(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    setMaxTransactions(std::decay_t<typename SF_UINT32::Type::ValueType> const& value)
     {
         object_[sfMaxTransactions] = value;
         return *this;
@@ -386,7 +386,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setTransactionCount(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    setTransactionCount(std::decay_t<typename SF_UINT32::Type::ValueType> const& value)
     {
         object_[sfTransactionCount] = value;
         return *this;
@@ -397,7 +397,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setOwnerNode(std::decay_t<typename SF_UINT64::type::value_type> const& value)
+    setOwnerNode(std::decay_t<typename SF_UINT64::Type::ValueType> const& value)
     {
         object_[sfOwnerNode] = value;
         return *this;
@@ -408,7 +408,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setPreviousTxnID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
+    setPreviousTxnID(std::decay_t<typename SF_UINT256::Type::ValueType> const& value)
     {
         object_[sfPreviousTxnID] = value;
         return *this;
@@ -419,7 +419,7 @@ public:
      * @return Reference to this builder for method chaining.
      */
     SpendingLimitBuilder&
-    setPreviousTxnLgrSeq(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    setPreviousTxnLgrSeq(std::decay_t<typename SF_UINT32::Type::ValueType> const& value)
     {
         object_[sfPreviousTxnLgrSeq] = value;
         return *this;
